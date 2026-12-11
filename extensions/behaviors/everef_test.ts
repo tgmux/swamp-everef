@@ -6,6 +6,7 @@ import {
   checkDay,
   fitBudget,
   GlobalArgsSchema,
+  servedFiles,
   summarise,
 } from "./everef.ts";
 
@@ -36,14 +37,16 @@ interface SiteFile {
  */
 function site(
   dirs: Record<string, SiteFile[]>,
-  extra: Record<string, () => Response> = {},
+  extra: Record<string, (init?: RequestInit) => Response> = {},
 ) {
   const seen: string[] = [];
-  const fetchFn = (input: RequestInfo | URL) => {
+  const methods: string[] = [];
+  const fetchFn = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     seen.push(url);
+    methods.push(init?.method ?? "GET");
     const path = url.slice(BASE.length + 1);
-    if (extra[path]) return Promise.resolve(extra[path]());
+    if (extra[path]) return Promise.resolve(extra[path](init));
     for (const [dir, files] of Object.entries(dirs)) {
       const prefix = dir === "" ? "" : `${dir}/`;
       if (path === `${prefix}index.json`) {
@@ -70,7 +73,7 @@ function site(
       new Response('{"code":"not_found"}', { status: 404 }),
     );
   };
-  return { fetch: fetchFn as typeof fetch, seen };
+  return { fetch: fetchFn as typeof fetch, seen, methods };
 }
 
 type Ctx = ReturnType<typeof createModelTestContext>;
@@ -554,8 +557,8 @@ Deno.test("file fetches a listed JSON file and checks its size first", async () 
     "over maxBytes",
   );
   assertEquals(s2.seen.length, 1); // the index only
-  // A body whose size differs from its index entry is used, but its result
-  // is keyed as unverified and so never reused.
+  // A body whose size differs from its index entry is used. Without a
+  // Last-Modified its result is keyed as unverified and never reused.
   const mismatched = () =>
     site(
       { incursions: [{ name: "incursions-latest.json", body: "[1,2,3]" }] },
@@ -1085,7 +1088,7 @@ Deno.test("marketOrders: a failed download fails the run instead of using anothe
         ...ordersDefaults,
         at: "2026-12-10T12:00:00Z",
         typeIds: [44992],
-      }, { fetch: failing as typeof fetch, seen: s.seen }),
+      }, { ...s, fetch: failing as typeof fetch }),
     Error,
     "connection reset",
   );
@@ -1437,4 +1440,173 @@ Deno.test("the userAgent global argument must be printable ASCII", () => {
 
 Deno.test("checkDay validates real dates and the range", () => {
   assertEquals(checkDay("2026-12-11", "2007-12-05", NOW, "x"), "2026-12-11");
+});
+
+/**
+ * A site whose file is newer than its index entry (as wars-current.json is):
+ * the index lists "[1,2,3]" (7 bytes), the file is served as `body` with
+ * `lastModified`, and a HEAD reports the same.
+ */
+function laggingIndex(body: string, lastModified: string) {
+  return site(
+    { wars: [{ name: "wars-current.json", body: "[1,2,3]" }] },
+    {
+      "wars/wars-current.json": (init) =>
+        new Response(init?.method === "HEAD" ? null : body, {
+          headers: {
+            "Last-Modified": lastModified,
+            "Content-Length": String(new TextEncoder().encode(body).length),
+          },
+        }),
+    },
+  );
+}
+
+Deno.test("file: a file newer than its index entry is reused while a HEAD shows it unchanged", async () => {
+  const args = { path: "wars/wars-current.json", maxBytes: 4_000_000 };
+  const name = "file-wars-wars-current.json";
+  const lm = "Fri, 11 Dec 2026 16:02:12 GMT";
+  const first = await run("file", args, laggingIndex("[1,2,3,4]", lm));
+  const rec = first.w[name];
+  assertEquals(rec.data, [1, 2, 3, 4]);
+  assert(
+    (rec.sourceKey as string).endsWith(
+      `;served=wars/wars-current.json@9@${lm}`,
+    ),
+    rec.sourceKey as string,
+  );
+
+  // Same index entry, same file: one index request and one HEAD.
+  const s2 = laggingIndex("[1,2,3,4]", lm);
+  const second = await run("file", args, s2, { [name]: rec });
+  assertEquals(second.w[name].source, "stored");
+  assertEquals(second.w[name].sourceKey, rec.sourceKey);
+  assertEquals(s2.methods, ["GET", "HEAD"]);
+
+  // Rewritten again (new Last-Modified): downloaded again.
+  const later = "Fri, 11 Dec 2026 17:02:12 GMT";
+  const s3 = laggingIndex("[1,2,3,5]", later);
+  const third = await run("file", args, s3, { [name]: rec });
+  assertEquals(third.w[name].source, "everef");
+  assertEquals(third.w[name].data, [1, 2, 3, 5]);
+  assertEquals(s3.methods, ["GET", "HEAD", "GET"]);
+
+  // Same time but another size: downloaded again.
+  const s4 = laggingIndex("[1,2,3,44]", lm);
+  const fourth = await run("file", args, s4, { [name]: rec });
+  assertEquals(fourth.w[name].source, "everef");
+
+  // The index caught up (new entry): the normal key, no HEAD.
+  const s5 = site({ wars: [{ name: "wars-current.json", body: "[1,2,3,4]" }] });
+  const fifth = await run("file", args, s5, { [name]: rec });
+  assertEquals(fifth.w[name].source, "everef");
+  assert(!(fifth.w[name].sourceKey as string).includes(";served="));
+  assertEquals(s5.methods, ["GET", "GET"]);
+
+  // A different query never reuses, and sends no HEAD.
+  const s6 = laggingIndex("[1,2,3,4]", lm);
+  await run("file", { ...args, maxBytes: 3_000_000 }, s6, { [name]: rec });
+  assertEquals(s6.methods, ["GET", "GET"]);
+});
+
+Deno.test("servedFiles parses served entries and refuses malformed ones", () => {
+  assertEquals(
+    servedFiles(";served=a/b.json@12@Fri, 11 Dec 2026 16:02:12 GMT"),
+    [{
+      path: "a/b.json",
+      size: 12,
+      lastModified: "Fri, 11 Dec 2026 16:02:12 GMT",
+    }],
+  );
+  assertEquals(servedFiles(";served=a@1@x;served=b@2@y")?.length, 2);
+  assertEquals(servedFiles(";unverified"), null);
+  assertEquals(servedFiles(";served=a@x@y"), null);
+  assertEquals(servedFiles("x;served=a@1@y"), null);
+  assertEquals(servedFiles(""), null);
+});
+
+const b64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+Deno.test("marketHistory refuses an empty number cell instead of storing 0", async () => {
+  // bzip2 of a file whose matching row has no average.
+  const s = site({
+    "market-history/2026": [{
+      name: "market-history-2026-12-08.csv.bz2",
+      body: b64(
+        "QlpoOTFBWSZTWUTY6q8AABxbgBAQAAd/4AAAruffoCAAdRFNPJNqNHqB6gGjCFMptR6m1GaTQBoAXSJfBLbjni8GCLlVlbTAHRk9gxJbCaYHCRBzHgVNegvbz4vpWyhOD8XogOEYzYy4yjKjwNtYLQEJ1giM/xdyRThQkETY6q8=",
+      ),
+    }],
+  });
+  await assertRejects(
+    () =>
+      run("marketHistory", {
+        from: "2026-12-08",
+        to: "2026-12-08",
+        typeIds: [34],
+        maxRows: 100,
+      }, s),
+    Error,
+    "average is empty",
+  );
+});
+
+Deno.test("systemActivity refuses a count that is not a number", async () => {
+  // bzip2 of [{"system_id":30000142,"npc_kills":"many",...}]
+  const s = site({
+    "system-kills/history/2026/2026-12-09": [{
+      name: "system-kills-2026-12-09_00-44-05.json.bz2",
+      body: b64(
+        "QlpoOTFBWSZTWeWzn3YAAA5bgEAAEAR8EAAKrm/MKiAAVFNAAAAARqaRkYjQ0B7Uj2+G04gyjm7FyTWVFpBE1v7Y1evhvbtgyiAINU60/jIGHQaYPb+LuSKcKEhy2c+7AA==",
+      ),
+      fileTime: "2026-12-09T00:44:05Z",
+    }],
+  });
+  await assertRejects(
+    () =>
+      run("systemActivity", {
+        day: "2026-12-09",
+        routes: ["kills"],
+        systemIds: [30000142],
+      }, s),
+    Error,
+    "npc_kills of system 30000142 is not a number",
+  );
+});
+
+Deno.test("structures: a known field with the wrong type is reported by name", async () => {
+  const entries: Record<string, unknown> = {};
+  for (let i = 0; i < 120; i++) {
+    entries[String(1_100_000_000_000 + i)] = {
+      structure_id: 1_100_000_000_000 + i,
+      region_id: 10000099,
+    };
+  }
+  entries["1035466617946"] = {
+    structure_id: 1035466617946,
+    owner_id: "98000001",
+    region_id: 10000043,
+  };
+  const s = site({
+    structures: [{
+      name: "structures-latest.v2.json",
+      body: JSON.stringify(entries),
+    }],
+  });
+  await assertRejects(
+    () =>
+      run("structures", {
+        day: "latest",
+        regionIds: [10000043],
+        maxStructures: 10,
+      }, s),
+    Error,
+    "unexpected owner_id",
+  );
+  // Elsewhere in the file it doesn't matter: only kept entries are checked.
+  const { w } = await run("structures", {
+    day: "latest",
+    regionIds: [10000099],
+    maxStructures: 10,
+  }, s);
+  assertEquals(w["structures-latest"].count, 10);
 });

@@ -21,12 +21,3 @@
 - **`publicContracts` with `typeIds`** parses `contract_items.csv` twice (once
   to select contracts, once to attach items to the kept ones). One pass would
   save ~0.3 s and some memory.
-- **Files that don't match their `index.json`.** Some files are rewritten
-  without their index entry being updated. On 2026-12-11
-  `wars/wars-current.json` was 33,044 bytes with `Last-Modified` 16:02 UTC,
-  while `wars/index.json` still listed 35,141 bytes from 2026-12-10 00:13. Today
-  such a result is marked `;unverified` and never reused, so `file` downloads it
-  again on every run. Fix: when the index can't be trusted, key the result on
-  the response's own `Last-Modified` and `Content-Length` (it sends no ETag) and
-  check them with a `HEAD` before downloading. Also worth reporting to EVE Ref,
-  since its other consumers trust the index too.

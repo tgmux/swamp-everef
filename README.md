@@ -184,9 +184,13 @@ other's path: `changes` on `a` with label `b` is also `changes-a-b`).
 - **Downloads are checked against their index entry.** EVE Ref is behind a
   cache, and some files (`wars/wars-current.json`) are rewritten without their
   `index.json`, so a file and its index entry can be from different times. When
-  a download's size differs from the size the index lists, the file is used, but
-  the result is marked unverified (`;unverified` at the end of its `sourceKey`)
-  and is never reused: the next run downloads again.
+  a download's size differs from the size the index lists, the file is used and
+  its result is keyed on the file as served:
+  `;served=<path>@<size>@<Last-Modified>` at the end of its `sourceKey`. While
+  the index entry stays the same, the next run sends a `HEAD` for the file and
+  reuses the result if its size and `Last-Modified` are unchanged. A file served
+  without `Last-Modified` gets `;unverified` instead and is downloaded again
+  every run.
 - **Unchanged files are not downloaded again.** Each result records its source
   files' size and etag (a content hash; the modification time only when a file
   has no etag) from `index.json`, and a result format version. If they are

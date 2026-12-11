@@ -377,3 +377,46 @@ Deno.test("a User-Agent that isn't printable ASCII is refused up front", () => {
     "printable ASCII",
   );
 });
+
+Deno.test("head reports the file's size and time, without transfer compression", async () => {
+  const c = clock();
+  const inits: RequestInit[] = [];
+  const fetchFn = (_input: RequestInfo | URL, init?: RequestInit) => {
+    inits.push(init ?? {});
+    return Promise.resolve(
+      inits.length === 1
+        ? new Response(null, {
+          status: 200,
+          headers: {
+            "Content-Length": "33044",
+            "Last-Modified": "Fri, 11 Dec 2026 16:02:12 GMT",
+          },
+        })
+        : new Response(null, { status: 404 }),
+    );
+  };
+  const cl = client(fetchFn as typeof fetch, c, { maxBytes: 10 });
+  // A HEAD's Content-Length is not a download, so maxBytes doesn't apply.
+  assertEquals(await cl.head("wars/wars-current.json"), {
+    status: 200,
+    url: `${BASE}/wars/wars-current.json`,
+    lastModified: "Fri, 11 Dec 2026 16:02:12 GMT",
+    size: 33044,
+  });
+  assertEquals(inits[0].method, "HEAD");
+  assertEquals(
+    new Headers(inits[0].headers).get("Accept-Encoding"),
+    "identity",
+  );
+  assertEquals((await cl.head("wars/gone.json")).status, 404);
+  assertEquals(cl.requestCount, 2);
+});
+
+Deno.test("get returns the response's Last-Modified", async () => {
+  const c = clock();
+  const s = script(
+    ok("[1]", { "Last-Modified": "Fri, 11 Dec 2026 16:02:12 GMT" }),
+  );
+  const resp = await client(s.fetch, c).get("wars/wars-current.json");
+  assertEquals(resp.lastModified, "Fri, 11 Dec 2026 16:02:12 GMT");
+});

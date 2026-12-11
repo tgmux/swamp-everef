@@ -22,6 +22,7 @@ import {
   DEFAULT_BASE_URL,
   EverefClient,
   EverefError,
+  type EverefHead,
   type EverefLogLevel,
   type Hold,
   MAX_HOLD_MS,
@@ -257,6 +258,30 @@ const KillmailsRecord = z.object({
   kills: z.array(Killmail),
 });
 
+/**
+ * One structure as EVE Ref's v2 file has it. Only `structure_id` is always
+ * there; the rest come with ESI details (docking access) and EVE Ref's own
+ * tracking. Other fields are kept as they are.
+ */
+const StructureEntry = z.looseObject({
+  structure_id: z.number(),
+  name: z.string().nullish(),
+  owner_id: z.number().nullish().describe("Owner corporation"),
+  solar_system_id: z.number().nullish(),
+  constellation_id: z.number().nullish(),
+  region_id: z.number().nullish(),
+  type_id: z.number().nullish(),
+  position: z.object({ x: z.number(), y: z.number(), z: z.number() })
+    .nullish(),
+  is_gettable_structure: z.boolean().nullish(),
+  last_structure_get: z.string().nullish(),
+  is_public_structure: z.boolean().nullish(),
+  last_seen_public_structure: z.string().nullish(),
+  is_market_structure: z.boolean().nullish(),
+  last_seen_market_structure: z.string().nullish(),
+  first_seen: z.string().nullish(),
+});
+
 const StructuresRecord = z.object({
   snapshot: z.string().describe("'latest' or the UTC day asked for"),
   snapshotTime: z.string().nullable().describe(
@@ -271,7 +296,7 @@ const StructuresRecord = z.object({
   matched: z.number().int(),
   count: z.number().int(),
   truncated: z.boolean(),
-  structures: z.array(z.looseObject({ structure_id: z.number() })),
+  structures: z.array(StructureEntry),
 });
 
 const FileRecord = z.object({
@@ -419,12 +444,19 @@ const ContractItem = z.looseObject({
   is_included: z.boolean().nullable(),
 });
 
+/** One bid on an auction (ESI's public bids: no bidder). */
+const ContractBid = z.looseObject({
+  bid_id: z.number().nullish(),
+  amount: z.number().nullish(),
+  date_bid: z.string().nullish(),
+});
+
 const Contract = z.looseObject({
   contract_id: z.number(),
   type: z.string().nullable(),
   items: z.array(ContractItem),
   itemsTruncated: z.boolean(),
-  bids: z.array(z.looseObject({})),
+  bids: z.array(ContractBid),
 });
 
 const ContractsRecord = z.object({
@@ -633,15 +665,19 @@ interface Run {
   index(dir: string): Promise<{ doc: IndexDocT; url: string } | null>;
   /** Download a listed file; fails if it is gone. */
   download(ref: FileRefT): Promise<Uint8Array>;
+  /** HEAD a file: its size and time as served now. */
+  head(path: string): Promise<EverefHead>;
   /** Re-read holds other behaviors recorded since the run started. */
   refreshHold(): Promise<void>;
   /**
-   * A reuse key to store: marked unverified (so it never matches again) when
-   * a download's size differed from its index entry.
+   * A reuse key to store. When a download's size differed from its index
+   * entry, the key also names the file as served (`;served=path@size@time`),
+   * so a later run can check it with a HEAD; without a `Last-Modified` to go
+   * by, it is marked `;unverified` and never matches again.
    */
   key(k: string): string;
   /** True when this file's download differed in size from its index entry. */
-  unverified(path: string): boolean;
+  mismatched(path: string): boolean;
 }
 
 /** Parse an ISO time; 0 when absent or malformed. */
@@ -898,23 +934,65 @@ export function fitBudget<T>(
 
 /**
  * A stored result for the same query whose source files are unchanged, or
- * null. `key` names the field holding the source key.
+ * null. `key` names the field holding the source key, `value` the key the
+ * index gives now. A stored key that adds `;served=` entries was made from a
+ * file that differed from its index entry: it is reused only while the index
+ * entry is still the same and a HEAD shows each file served as it was then.
  */
 async function reusable<T extends Record<string, unknown>>(
-  context: MethodContext,
+  run: Run,
   instance: string,
   schema: z.ZodType<T>,
   query: Record<string, unknown>,
   key: string,
   value: string,
 ): Promise<T | null> {
+  const context = run.context;
   if (!context.readResource) return null;
   const parsed = schema.safeParse(await context.readResource(instance));
   if (!parsed.success) return null;
   const rec = parsed.data as Record<string, unknown>;
-  if (rec[key] !== value) return null;
   if (JSON.stringify(rec.query) !== JSON.stringify(query)) return null;
+  const stored = rec[key];
+  if (stored === value) return parsed.data;
+  if (typeof stored !== "string" || !stored.startsWith(`${value};served=`)) {
+    return null;
+  }
+  const files = servedFiles(stored.slice(value.length));
+  if (files === null) return null;
+  for (const f of files) {
+    const now = await run.head(f.path);
+    if (
+      now.status !== 200 || now.size !== f.size ||
+      now.lastModified?.trim() !== f.lastModified
+    ) {
+      context.logger.info(
+        "{url}: changed since the stored result (served {size} bytes, {lastModified}); downloading it again",
+        { url: now.url, size: now.size, lastModified: now.lastModified },
+      );
+      return null;
+    }
+    context.logger.info(
+      "{url}: its index entry is still out of date, but a HEAD shows the file unchanged since {lastModified}",
+      { url: now.url, lastModified: f.lastModified },
+    );
+  }
   return parsed.data;
+}
+
+/** Parse `;served=path@size@time` entries; null if any is malformed. */
+export function servedFiles(
+  suffix: string,
+): Array<{ path: string; size: number; lastModified: string }> | null {
+  const parts = suffix.split(";served=");
+  if (parts[0] !== "" || parts.length < 2) return null;
+  const out = [];
+  for (const part of parts.slice(1)) {
+    const m = /^([^@;]+)@(\d+)@([^@;]+)$/.exec(part);
+    if (!m) return null;
+    out.push({ path: m[1], size: Number(m[2]), lastModified: m[3] });
+  }
+  return out;
 }
 
 /** Write a reused record again, marked as stored. */
@@ -974,6 +1052,10 @@ async function withClient<T extends MethodResult>(
   });
   let recordedUntil = started?.until ?? 0;
   let refreshedAt = 0;
+  // Downloads whose size differed from their index entry: with the time and
+  // size they were served at, or (no Last-Modified) only marked unverified.
+  const served: Array<{ path: string; size: number; lastModified: string }> =
+    [];
   const unverified: string[] = [];
   const indexes = new Map<string, { doc: IndexDocT; url: string } | null>();
   // Long runs take on holds other behaviors record meanwhile.
@@ -1024,23 +1106,44 @@ async function withClient<T extends MethodResult>(
       // A body whose size differs from its index entry is from another time:
       // the index and the file are cached separately (Cloudflare), and some
       // files (wars-current.json) are rewritten without their index. The body
-      // is used, but the result is keyed as unverified so it is never reused
-      // under this entry. (Compressed files are served as they are, and JSON
-      // compressed for transfer is decoded by fetch, so sizes compare exactly.)
+      // is used, and the result is keyed on the file as served (its
+      // Last-Modified and size), which a later run checks with a HEAD while
+      // the index entry stays the same. (Compressed files are served as they
+      // are, and JSON compressed for transfer is decoded by fetch, so sizes
+      // compare exactly.)
       if (ref.size > 0 && resp.body.length !== ref.size) {
-        unverified.push(ref.path);
+        const lastModified = resp.lastModified?.trim() ?? "";
+        if (lastModified !== "" && !/[;@]/.test(ref.path)) {
+          served.push({ path: ref.path, size: resp.body.length, lastModified });
+        } else {
+          unverified.push(ref.path);
+        }
         context.logger.info(
-          "{url}: got {got} bytes but its index lists {listed}: the file and its index are from different times, so this result won't be reused",
-          { url: ref.url, got: resp.body.length, listed: ref.size },
+          "{url}: got {got} bytes but its index lists {listed}: the file and its index are from different times; {reuse}",
+          {
+            url: ref.url,
+            got: resp.body.length,
+            listed: ref.size,
+            reuse: lastModified !== ""
+              ? `the result is kept for reuse while the file is still served as of ${lastModified} (checked with a HEAD request)`
+              : "the file has no Last-Modified, so this result won't be reused",
+          },
         );
       }
       return resp.body;
     },
-    key(k) {
-      return unverified.length > 0 ? `${k};unverified` : k;
+    async head(path) {
+      await maybeRefresh();
+      return await client.head(path);
     },
-    unverified(path) {
-      return unverified.includes(path);
+    key(k) {
+      if (unverified.length > 0) return `${k};unverified`;
+      return k +
+        served.map((f) => `;served=${f.path}@${f.size}@${f.lastModified}`)
+          .join("");
+    },
+    mismatched(path) {
+      return unverified.includes(path) || served.some((f) => f.path === path);
     },
     async refreshHold() {
       const shared = await storedHold(context, host, now(), warnedHolds);
@@ -1132,6 +1235,27 @@ function parseJson(ref: FileRefT, bytes: Uint8Array): unknown {
   }
 }
 
+/**
+ * An entry checked against the schema it is stored under, so a field whose
+ * type changed is reported by name rather than failing the write.
+ */
+function entryOf<T extends Record<string, unknown>>(
+  schema: z.ZodType<T>,
+  value: Record<string, unknown>,
+  url: string,
+): T {
+  const parsed = schema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0];
+  throw new EverefError(
+    `${url}: unexpected ${issue?.path.join(".") || "entry"} in ${
+      JSON.stringify(value).slice(0, 200)
+    }: ${issue?.message ?? "invalid"}`,
+    200,
+    url,
+  );
+}
+
 /** A CSV number, or null for an empty field; throws on garbage. */
 function num(value: string | undefined, column: string): number | null {
   if (value === undefined || value === "") return null;
@@ -1140,6 +1264,34 @@ function num(value: string | undefined, column: string): number | null {
     throw new Error(`CSV: ${column} is not a number: ${value}`);
   }
   return n;
+}
+
+/** A CSV number that must be there; throws on an empty field or garbage. */
+function need(value: string | undefined, column: string): number {
+  const n = num(value, column);
+  if (n === null) throw new Error(`CSV: ${column} is empty`);
+  return n;
+}
+
+/**
+ * A count in an hourly activity file: 0 when the field is absent (ESI lists
+ * only systems with activity), and an error when it is not a number.
+ */
+function activityCount(
+  row: Record<string, unknown>,
+  field: string,
+  url: string,
+): number {
+  const v = row[field];
+  if (v === undefined || v === null) return 0;
+  if (typeof v !== "number" || !Number.isFinite(v)) {
+    throw new EverefError(
+      `${url}: ${field} of system ${row.system_id} is not a number`,
+      200,
+      url,
+    );
+  }
+  return v;
 }
 
 /** Resource lifetime and retention. */
@@ -1345,7 +1497,7 @@ async function killmailsMethod(
   }
   const sourceKey = sourceKeyOf([ref]);
   const stored = await reusable(
-    run.context,
+    run,
     instance,
     KillmailsRecord,
     query,
@@ -1505,7 +1657,7 @@ async function structuresMethod(
   }
   const sourceKey = sourceKeyOf([ref]);
   const stored = await reusable(
-    run.context,
+    run,
     instance,
     StructuresRecord,
     query,
@@ -1545,12 +1697,12 @@ async function structuresMethod(
       !has(types, s.type_id)
     ) continue;
     matched++;
-    out.push({ ...s, structure_id: id });
+    out.push(entryOf(StructureEntry, { ...s, structure_id: id }, ref.url));
   }
   if (total < MIN_SNAPSHOT_ROWS) {
     const problem =
       `${total} structures (fewer than ${MIN_SNAPSHOT_ROWS}: empty or truncated)`;
-    if (run.unverified(ref.path)) throw replacing(ref, problem);
+    if (run.mismatched(ref.path)) throw replacing(ref, problem);
     throw new EverefError(
       `${ref.url}: ${problem}; not stored`,
       200,
@@ -1607,7 +1759,7 @@ async function fileMethod(
   const query = { maxBytes: args.maxBytes };
   const sourceKey = sourceKeyOf([ref]);
   const stored = await reusable(
-    run.context,
+    run,
     instance,
     FileRecord,
     query,
@@ -1672,7 +1824,7 @@ async function marketHistoryMethod(
   }
   const sourceKey = sourceKeyOf(files) + `|missing:${missing.join(",")}`;
   const stored = await reusable(
-    run.context,
+    run,
     instance,
     MarketHistoryRecord,
     query,
@@ -1711,9 +1863,9 @@ async function marketHistoryMethod(
         return;
       }
       const c = col;
-      const type = Number(f[c.type_id]);
+      const type = need(f[c.type_id], "type_id");
       if (!types.has(type)) return;
-      const region = Number(f[c.region_id]);
+      const region = need(f[c.region_id], "region_id");
       if (regions && !regions.has(region)) return;
       matched++;
       if (rows.length >= args.maxRows) return;
@@ -1721,11 +1873,11 @@ async function marketHistoryMethod(
         date: c.date >= 0 && f[c.date] ? f[c.date] : fileDay,
         region_id: region,
         type_id: type,
-        average: num(f[c.average], "average") ?? 0,
-        highest: num(f[c.highest], "highest") ?? 0,
-        lowest: num(f[c.lowest], "lowest") ?? 0,
-        volume: num(f[c.volume], "volume") ?? 0,
-        order_count: num(f[c.order_count], "order_count") ?? 0,
+        average: need(f[c.average], "average"),
+        highest: need(f[c.highest], "highest"),
+        lowest: need(f[c.lowest], "lowest"),
+        volume: need(f[c.volume], "volume"),
+        order_count: need(f[c.order_count], "order_count"),
       });
     });
     bunzip2Chunks(
@@ -1838,7 +1990,7 @@ async function activityMethod(
   const isToday = day === today(run.now());
   const lastHour = isToday ? new Date(run.now()).getUTCHours() - 1 : 23;
   const stored = await reusable(
-    run.context,
+    run,
     instance,
     ActivityRecord,
     query,
@@ -1887,20 +2039,20 @@ async function activityMethod(
       for (const r of data as Array<Record<string, unknown>>) {
         if (!r || typeof r.system_id !== "number") continue;
         for (const k of Object.keys(totals)) {
-          totals[k] += typeof r[k] === "number" ? (r[k] as number) : 0;
+          totals[k] += activityCount(r, k, ref.url);
         }
         if (systems && systems.has(r.system_id)) {
           rows.push(
             route === "kills"
               ? {
                 system_id: r.system_id,
-                npc_kills: Number(r.npc_kills ?? 0),
-                ship_kills: Number(r.ship_kills ?? 0),
-                pod_kills: Number(r.pod_kills ?? 0),
+                npc_kills: activityCount(r, "npc_kills", ref.url),
+                ship_kills: activityCount(r, "ship_kills", ref.url),
+                pod_kills: activityCount(r, "pod_kills", ref.url),
               }
               : {
                 system_id: r.system_id,
-                ship_jumps: Number(r.ship_jumps ?? 0),
+                ship_jumps: activityCount(r, "ship_jumps", ref.url),
               },
           );
         }
@@ -2077,7 +2229,7 @@ export function bestOrders(
 function indexTime(run: Run, ref: FileRefT, t: number): string | null {
   const fromName = fileNameTime(ref.name);
   if (fromName > 0) return new Date(fromName).toISOString();
-  if (run.unverified(ref.path)) return null;
+  if (run.mismatched(ref.path)) return null;
   return t > 0 ? new Date(t).toISOString() : ref.lastModified ?? null;
 }
 
@@ -2160,7 +2312,7 @@ async function marketOrdersMethod(
     if (i >= 0) storedKey = prefixKey(i);
   }
   const stored = storedKey === null ? null : await reusable(
-    run.context,
+    run,
     instance,
     MarketOrdersRecord,
     query,
@@ -2205,9 +2357,9 @@ async function marketOrdersMethod(
       }
       const c = col;
       total++;
-      const type = Number(f[c.type_id]);
+      const type = need(f[c.type_id], "type_id");
       if (types && !types.has(type)) return;
-      const location = Number(f[c.location_id]);
+      const location = need(f[c.location_id], "location_id");
       if (locations && !locations.has(location)) return;
       const system = c.system_id >= 0 ? num(f[c.system_id], "system_id") : null;
       if (systemSet && (system === null || !systemSet.has(system))) return;
@@ -2216,12 +2368,12 @@ async function marketOrdersMethod(
       const isBuy = f[c.is_buy_order] === "true";
       if (args.side === "buy" && !isBuy) return;
       if (args.side === "sell" && isBuy) return;
-      const price = num(f[c.price], "price") ?? 0;
-      const remain = num(f[c.volume_remain], "volume_remain") ?? 0;
+      const price = need(f[c.price], "price");
+      const remain = need(f[c.volume_remain], "volume_remain");
       matched++;
       if (args.mode === "orders") {
         orders.push({
-          order_id: Number(f[c.order_id]),
+          order_id: need(f[c.order_id], "order_id"),
           location_id: location,
           system_id: system,
           region_id: region,
@@ -2276,7 +2428,7 @@ async function marketOrdersMethod(
       if (err instanceof TooLargeError || run.context.signal?.aborted) {
         throw err;
       }
-      if (run.unverified(ref.path)) throw replacing(ref, errText(err));
+      if (run.mismatched(ref.path)) throw replacing(ref, errText(err));
       rejected.push({ file: ref.name, reason: errText(err).slice(0, 300) });
       run.context.logger.warning("snapshot {file} rejected: {reason}", {
         file: ref.name,
@@ -2287,7 +2439,7 @@ async function marketOrdersMethod(
     if (total < MIN_SNAPSHOT_ORDERS) {
       const reason =
         `${total} orders (fewer than ${MIN_SNAPSHOT_ORDERS}: empty or truncated)`;
-      if (run.unverified(ref.path)) throw replacing(ref, reason);
+      if (run.mismatched(ref.path)) throw replacing(ref, reason);
       rejected.push({ file: ref.name, reason });
       run.context.logger.warning("snapshot {file} rejected: {reason}", {
         file: ref.name,
@@ -2455,7 +2607,7 @@ async function contractsMethod(
   }
   const sourceKey = sourceKeyOf([ref]);
   const stored = await reusable(
-    run.context,
+    run,
     instance,
     ContractsRecord,
     query,
@@ -2516,7 +2668,7 @@ async function contractsMethod(
   if (inSnapshot < MIN_SNAPSHOT_ROWS) {
     const problem =
       `${inSnapshot} contracts (fewer than ${MIN_SNAPSHOT_ROWS}: empty or truncated)`;
-    if (run.unverified(ref.path)) throw replacing(ref, problem);
+    if (run.mismatched(ref.path)) throw replacing(ref, problem);
     throw new EverefError(
       `${ref.url}: ${problem}; not stored`,
       200,
@@ -2593,7 +2745,7 @@ async function contractsMethod(
       if (!keptIds.has(id)) return false;
       const { contract_id: _c, http_last_modified: _h, ...rest } = b;
       const list = bidsBy.get(id) ?? [];
-      list.push(rest);
+      list.push(entryOf(ContractBid, rest, ref.url));
       bidsBy.set(id, list);
       return false;
     });
