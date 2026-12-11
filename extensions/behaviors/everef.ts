@@ -2756,8 +2756,16 @@ const noCheck = () => {};
 /** The `@telecommuting/everef` behavior type. */
 export const behavior = {
   type: "@telecommuting/everef",
-  version: "2026.12.11.1",
+  version: "2026.12.11.2",
   globalArguments: GlobalArgsSchema,
+  upgrades: [
+    {
+      toVersion: "2026.12.11.2",
+      description:
+        "No change to global arguments (malformed values are refused; structure and bid fields declared)",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   resources: {
     index: {
       description: "A directory listing (GET {path}/index.json)",
