@@ -195,10 +195,11 @@ other's path: `changes` on `a` with label `b` is also `changes-a-b`).
   For a snapshot chosen by `at`, only the candidates up to the one used count,
   so a later snapshot appearing that day doesn't force a new download.
 - **Stored data grows with use.** Each run writes its result as a new version
-  (reused ones too); swamp keeps the last 10 versions of each name. Names that
-  carry a day or time (`killmails-<day>`, `market-orders-<time>`, ...) are new
-  instances and are kept until deleted, so a schedule that passes a new `at`
-  every run adds one each time (up to ~12 MB). Prune old ones with
+  (reused ones too); swamp keeps the last 10 versions of each name (5 for
+  `index`, totals and the hold record, 20 for `changes`). Names that carry a day
+  or time (`killmails-<day>`, `market-orders-<time>`, ...) are new instances and
+  are kept until deleted, so a schedule that passes a new `at` every run adds
+  one each time (up to ~12 MB). Prune old ones with
   `swamp data delete <behavior> --prefix <name>`, or reuse a fixed `label`.
 - **Politeness.** Every request carries your User-Agent. Requests of one run are
   at least `minIntervalMs` apart (default 200 ms = 5/s, floor 100 ms), the first
