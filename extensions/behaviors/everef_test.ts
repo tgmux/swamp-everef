@@ -6,7 +6,6 @@ import {
   checkDay,
   fitBudget,
   GlobalArgsSchema,
-  servedFiles,
   summarise,
 } from "./everef.ts";
 
@@ -37,16 +36,14 @@ interface SiteFile {
  */
 function site(
   dirs: Record<string, SiteFile[]>,
-  extra: Record<string, (init?: RequestInit) => Response> = {},
+  extra: Record<string, () => Response> = {},
 ) {
   const seen: string[] = [];
-  const methods: string[] = [];
-  const fetchFn = (input: RequestInfo | URL, init?: RequestInit) => {
+  const fetchFn = (input: RequestInfo | URL) => {
     const url = String(input);
     seen.push(url);
-    methods.push(init?.method ?? "GET");
     const path = url.slice(BASE.length + 1);
-    if (extra[path]) return Promise.resolve(extra[path](init));
+    if (extra[path]) return Promise.resolve(extra[path]());
     for (const [dir, files] of Object.entries(dirs)) {
       const prefix = dir === "" ? "" : `${dir}/`;
       if (path === `${prefix}index.json`) {
@@ -73,7 +70,7 @@ function site(
       new Response('{"code":"not_found"}', { status: 404 }),
     );
   };
-  return { fetch: fetchFn as typeof fetch, seen, methods };
+  return { fetch: fetchFn as typeof fetch, seen };
 }
 
 type Ctx = ReturnType<typeof createModelTestContext>;
@@ -1440,89 +1437,6 @@ Deno.test("the userAgent global argument must be printable ASCII", () => {
 
 Deno.test("checkDay validates real dates and the range", () => {
   assertEquals(checkDay("2026-12-11", "2007-12-05", NOW, "x"), "2026-12-11");
-});
-
-/**
- * A site whose file is newer than its index entry (as wars-current.json is):
- * the index lists "[1,2,3]" (7 bytes), the file is served as `body` with
- * `lastModified`, and a HEAD reports the same.
- */
-function laggingIndex(body: string, lastModified: string) {
-  return site(
-    { wars: [{ name: "wars-current.json", body: "[1,2,3]" }] },
-    {
-      "wars/wars-current.json": (init) =>
-        new Response(init?.method === "HEAD" ? null : body, {
-          headers: {
-            "Last-Modified": lastModified,
-            "Content-Length": String(new TextEncoder().encode(body).length),
-          },
-        }),
-    },
-  );
-}
-
-Deno.test("file: a file newer than its index entry is reused while a HEAD shows it unchanged", async () => {
-  const args = { path: "wars/wars-current.json", maxBytes: 4_000_000 };
-  const name = "file-wars-wars-current.json";
-  const lm = "Fri, 11 Dec 2026 16:02:12 GMT";
-  const first = await run("file", args, laggingIndex("[1,2,3,4]", lm));
-  const rec = first.w[name];
-  assertEquals(rec.data, [1, 2, 3, 4]);
-  assert(
-    (rec.sourceKey as string).endsWith(
-      `;served=wars/wars-current.json@9@${lm}`,
-    ),
-    rec.sourceKey as string,
-  );
-
-  // Same index entry, same file: one index request and one HEAD.
-  const s2 = laggingIndex("[1,2,3,4]", lm);
-  const second = await run("file", args, s2, { [name]: rec });
-  assertEquals(second.w[name].source, "stored");
-  assertEquals(second.w[name].sourceKey, rec.sourceKey);
-  assertEquals(s2.methods, ["GET", "HEAD"]);
-
-  // Rewritten again (new Last-Modified): downloaded again.
-  const later = "Fri, 11 Dec 2026 17:02:12 GMT";
-  const s3 = laggingIndex("[1,2,3,5]", later);
-  const third = await run("file", args, s3, { [name]: rec });
-  assertEquals(third.w[name].source, "everef");
-  assertEquals(third.w[name].data, [1, 2, 3, 5]);
-  assertEquals(s3.methods, ["GET", "HEAD", "GET"]);
-
-  // Same time but another size: downloaded again.
-  const s4 = laggingIndex("[1,2,3,44]", lm);
-  const fourth = await run("file", args, s4, { [name]: rec });
-  assertEquals(fourth.w[name].source, "everef");
-
-  // The index caught up (new entry): the normal key, no HEAD.
-  const s5 = site({ wars: [{ name: "wars-current.json", body: "[1,2,3,4]" }] });
-  const fifth = await run("file", args, s5, { [name]: rec });
-  assertEquals(fifth.w[name].source, "everef");
-  assert(!(fifth.w[name].sourceKey as string).includes(";served="));
-  assertEquals(s5.methods, ["GET", "GET"]);
-
-  // A different query never reuses, and sends no HEAD.
-  const s6 = laggingIndex("[1,2,3,4]", lm);
-  await run("file", { ...args, maxBytes: 3_000_000 }, s6, { [name]: rec });
-  assertEquals(s6.methods, ["GET", "GET"]);
-});
-
-Deno.test("servedFiles parses served entries and refuses malformed ones", () => {
-  assertEquals(
-    servedFiles(";served=a/b.json@12@Fri, 11 Dec 2026 16:02:12 GMT"),
-    [{
-      path: "a/b.json",
-      size: 12,
-      lastModified: "Fri, 11 Dec 2026 16:02:12 GMT",
-    }],
-  );
-  assertEquals(servedFiles(";served=a@1@x;served=b@2@y")?.length, 2);
-  assertEquals(servedFiles(";unverified"), null);
-  assertEquals(servedFiles(";served=a@x@y"), null);
-  assertEquals(servedFiles("x;served=a@1@y"), null);
-  assertEquals(servedFiles(""), null);
 });
 
 const b64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));

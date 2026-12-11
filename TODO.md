@@ -21,3 +21,10 @@
 - **`publicContracts` with `typeIds`** parses `contract_items.csv` twice (once
   to select contracts, once to attach items to the kept ones). One pass would
   save ~0.3 s and some memory.
+- **Files that don't match their `index.json`** (`wars/wars-current.json` is
+  rewritten without its index entry) are downloaded again on every run. A HEAD
+  check was tried and dropped (2026-12-11): the files carry no ETag or checksum,
+  and `Last-Modified` is when Cloudflare fetched the file from storage (a cache
+  miss returns the request time), so only the size is stable, and a same-size
+  rewrite would be missed. The fix belongs at EVE Ref: update the index when
+  such files are rewritten, or send an ETag.

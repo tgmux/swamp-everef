@@ -93,26 +93,8 @@ export interface EverefClientOptions {
 
 /** A 200 (with its body) or a 404. */
 export type EverefResponse =
-  | {
-    status: 200;
-    body: Uint8Array;
-    url: string;
-    /** The response's `Last-Modified` header, if any. */
-    lastModified: string | null;
-  }
-  | { status: 404; body: undefined; url: string; lastModified: null };
-
-/** Result of {@link EverefClient.head}: a file's size and time as served. */
-export type EverefHead =
-  | {
-    status: 200;
-    url: string;
-    /** `Last-Modified`, if sent. */
-    lastModified: string | null;
-    /** `Content-Length` of the uncompressed file, if sent. */
-    size: number | null;
-  }
-  | { status: 404; url: string; lastModified: null; size: null };
+  | { status: 200; body: Uint8Array; url: string }
+  | { status: 404; body: undefined; url: string };
 
 /** EVE Ref answered with an error the client does not retry, or a body it can't use. */
 export class EverefError extends Error {
@@ -322,43 +304,6 @@ export class EverefClient {
 
   /** Send one GET with spacing, size and time limits, pauses and retries. */
   async get(path: string): Promise<EverefResponse> {
-    const r = await this.#request(path, "GET");
-    return r.status === 200
-      ? {
-        status: 200,
-        body: r.body,
-        url: r.url,
-        lastModified: r.headers.get("Last-Modified"),
-      }
-      : { status: 404, body: undefined, url: r.url, lastModified: null };
-  }
-
-  /**
-   * Send one HEAD, like {@link get} without the body: the file's size and
-   * modification time as EVE Ref serves it now. Asks for no transfer
-   * compression, so `size` is the file's own length.
-   */
-  async head(path: string): Promise<EverefHead> {
-    const r = await this.#request(path, "HEAD");
-    if (r.status === 404) {
-      return { status: 404, url: r.url, lastModified: null, size: null };
-    }
-    const n = Number(r.headers.get("Content-Length") ?? "NaN");
-    return {
-      status: 200,
-      url: r.url,
-      lastModified: r.headers.get("Last-Modified"),
-      size: Number.isSafeInteger(n) && n >= 0 ? n : null,
-    };
-  }
-
-  /** One request with spacing, pauses and retries; 200 and 404 are answers. */
-  async #request(
-    path: string,
-    method: "GET" | "HEAD",
-  ): Promise<
-    { status: 200 | 404; headers: Headers; body: Uint8Array; url: string }
-  > {
     const url = this.urlOf(path);
     for (let attempt = 0;; attempt++) {
       await this.#waitTurn();
@@ -366,7 +311,7 @@ export class EverefClient {
       try {
         this.#requests++;
         this.#lastRequestAt = this.#now();
-        resp = await this.#send(url, method);
+        resp = await this.#send(url);
       } catch (err) {
         if (err instanceof EverefError) throw err; // too large: don't retry
         if (this.#signal?.aborted || attempt >= this.#maxRetries) throw err;
@@ -386,19 +331,16 @@ export class EverefClient {
       // Counted from the response's arrival, so a slow download still gets the spacing.
       this.#lastRequestAt = this.#now();
 
-      if (resp.status === 200 || resp.status === 404) {
-        this.#log("debug", "{method} {url}: HTTP {status}, {bytes} bytes", {
-          method,
+      if (resp.status === 200) {
+        this.#log("debug", "GET {url}: HTTP 200, {bytes} bytes", {
           url,
-          status: resp.status,
           bytes: resp.body.length,
         });
-        return {
-          status: resp.status,
-          headers: resp.headers,
-          body: resp.body,
-          url,
-        };
+        return { status: 200, body: resp.body, url };
+      }
+      if (resp.status === 404) {
+        this.#log("debug", "GET {url}: HTTP 404", { url });
+        return { status: 404, body: undefined, url };
       }
 
       const text = short(new TextDecoder().decode(resp.body.subarray(0, 600)));
@@ -408,10 +350,7 @@ export class EverefClient {
         const ms = resp.status === 403
           ? Math.max(FORBIDDEN_HOLD_MS, (retryAfter ?? 0) * 1000)
           : Math.max(MIN_RATE_HOLD_MS, (retryAfter ?? 0) * 1000);
-        this.#pause(
-          now + ms,
-          `HTTP ${resp.status} from ${method} ${url}: ${text}`,
-        );
+        this.#pause(now + ms, `HTTP ${resp.status} from GET ${url}: ${text}`);
         this.#log(
           "warning",
           "EVE Ref refused a request (HTTP {status}); no requests until {until}",
@@ -432,8 +371,7 @@ export class EverefClient {
         continue; // #waitTurn sleeps through the pause
       }
 
-      this.#log("warning", "{method} {url}: HTTP {status}", {
-        method,
+      this.#log("warning", "GET {url}: HTTP {status}", {
         url,
         status: resp.status,
         body: text,
@@ -443,7 +381,7 @@ export class EverefClient {
         if (waitMs > this.#maxWaitMs) {
           this.#pause(
             now + waitMs,
-            `HTTP ${resp.status} from ${method} ${url} with Retry-After ${retryAfter} s`,
+            `HTTP ${resp.status} from GET ${url} with Retry-After ${retryAfter} s`,
           );
           throw new EverefHoldError(this.#hold!);
         }
@@ -457,12 +395,12 @@ export class EverefClient {
       ) {
         this.#pause(
           now + retryAfter * 1000,
-          `HTTP ${resp.status} from ${method} ${url} with Retry-After ${retryAfter} s`,
+          `HTTP ${resp.status} from GET ${url} with Retry-After ${retryAfter} s`,
         );
         throw new EverefHoldError(this.#hold!);
       }
       throw new EverefError(
-        `${method} ${url}: HTTP ${resp.status}: ${text}`,
+        `GET ${url}: HTTP ${resp.status}: ${text}`,
         resp.status,
         url,
       );
@@ -475,7 +413,6 @@ export class EverefClient {
    */
   async #send(
     url: string,
-    method: "GET" | "HEAD",
   ): Promise<{ status: number; headers: Headers; body: Uint8Array }> {
     const timeout = new AbortController();
     const timer = setTimeout(
@@ -499,10 +436,7 @@ export class EverefClient {
       let resp: Response;
       for (let hop = 0;; hop++) {
         resp = await this.#fetch(target, {
-          method,
-          headers: method === "HEAD"
-            ? { "User-Agent": this.#userAgent, "Accept-Encoding": "identity" }
-            : { "User-Agent": this.#userAgent },
+          headers: { "User-Agent": this.#userAgent },
           redirect: "manual",
           signal,
         });
@@ -514,7 +448,7 @@ export class EverefClient {
         const next = location ? new URL(location, target) : null;
         if (!next || next.origin !== origin || hop >= 3) {
           throw new EverefError(
-            `${method} ${url}: HTTP ${resp.status} redirect to ${
+            `GET ${url}: HTTP ${resp.status} redirect to ${
               location ?? "nowhere"
             } is not followed (only up to 3 redirects within ${origin})`,
             resp.status,
@@ -529,8 +463,7 @@ export class EverefClient {
       const limit = resp.status === 200 ? this.#maxBytes : 64 * 1024;
       const declared = Number(resp.headers.get("Content-Length") ?? "NaN");
       if (
-        method === "GET" && resp.status === 200 && Number.isFinite(declared) &&
-        declared > limit
+        resp.status === 200 && Number.isFinite(declared) && declared > limit
       ) {
         await resp.body?.cancel().catch(() => {});
         throw new EverefError(

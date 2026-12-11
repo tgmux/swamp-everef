@@ -32,8 +32,7 @@ the unfiltered result would be too large, and every list has a row cap.
 ## Verified file layout (2026-12-11)
 
 - **Every directory has `index.json`**:
-  `{path, files: [{name, url, size, etag,
-  last_modified, file_time?, type?}], directories: [{name, index_url}]}`.
+  `{path, files: [{name, url, size, etag, last_modified, file_time?, type?}], directories: [{name, index_url}]}`.
   `file_time` is the data time (e.g. `2026-12-10T23:45:06Z` for a snapshot,
   `2026-12-09T00:00:00Z` for a day file). `etag` and `last_modified` in the
   index change when a file is rewritten, so change detection uses the index, not
@@ -45,17 +44,14 @@ the unfiltered result would be too large, and every list has a row cap.
   members).
 - `market-history/{YYYY}/market-history-{date}.csv.bz2`. **Column order changes
   over time** (2026-12:
-  `average,date,highest,lowest,order_count,volume,
-  http_last_modified,region_id,type_id`);
+  `average,date,highest,lowest,order_count,volume,http_last_modified,region_id,type_id`);
   find columns by name. The current day's file exists early and is rewritten
   (2026-12-10 was 2.3 KB on 12-11). `market-history/totals.json`: rows per day,
   from 2022-02-22.
 - `market-orders/history/{YYYY}/{date}/market-orders-{date}_{HH-MM-SS}.v3.csv.bz2`,
   every 30 min (:15, :45); `market-orders/market-orders-latest.v3.csv.bz2`.
   Columns
-  `duration,is_buy_order,issued,location_id,min_volume,order_id,price,
-  range,system_id,type_id,volume_remain,volume_total,http_last_modified,
-  station_id,region_id,constellation_id`.
+  `duration,is_buy_order,issued,location_id,min_volume,order_id,price,range,system_id,type_id,volume_remain,volume_total,http_last_modified,station_id,region_id,constellation_id`.
   Some snapshots are empty or truncated.
 - `structures/structures-latest.v2.json` (structures seen within 30 days) and
   `structures/history/{YYYY}/{date}/structures-{date}_{HH-MM-SS}.v2.json.bz2`
@@ -92,7 +88,7 @@ it would need the SDE. Use `systemIds`.
 
 ## Shared behaviour
 
-- **Client** (`_lib/everef_client.ts`): HTTPS GET (and HEAD) of paths under
+- **Client** (`_lib/everef_client.ts`): HTTPS GET of paths under
   `https://data.everef.net/` only (validated), `User-Agent` required, requests
   spaced by `minIntervalMs` (default 200 ms = 5/s, floor 100 ms), per-request
   timeout (default 120 s, body included), size cap per download (default 64 MB
@@ -112,8 +108,9 @@ it would need the SDE. Use `systemIds`.
   (etag, size) is unchanged, so repeated runs send one index request, not a
   download. Some files are rewritten without their index entry
   (`wars/wars-current.json`): when a download's size differs from the entry, the
-  result is keyed on the file's served `Last-Modified` and size as well, and
-  reused while a `HEAD` shows them unchanged.
+  result is marked unverified and not reused. The files have no ETag, and their
+  `Last-Modified` is when Cloudflare fetched them from storage (a cache miss
+  shows the request time), so it can't identify a version.
 - **Known gaps** go in the README: structure coverage collapsed on 2026-05-21;
   system kills are missing 2019-01-10..2021-06-30, and from about June 2026 up
   to four hours on most days; order-book snapshots are missing

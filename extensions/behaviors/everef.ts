@@ -22,7 +22,6 @@ import {
   DEFAULT_BASE_URL,
   EverefClient,
   EverefError,
-  type EverefHead,
   type EverefLogLevel,
   type Hold,
   MAX_HOLD_MS,
@@ -271,7 +270,7 @@ const StructureEntry = z.looseObject({
   constellation_id: z.number().nullish(),
   region_id: z.number().nullish(),
   type_id: z.number().nullish(),
-  position: z.object({ x: z.number(), y: z.number(), z: z.number() })
+  position: z.looseObject({ x: z.number(), y: z.number(), z: z.number() })
     .nullish(),
   is_gettable_structure: z.boolean().nullish(),
   last_structure_get: z.string().nullish(),
@@ -665,15 +664,11 @@ interface Run {
   index(dir: string): Promise<{ doc: IndexDocT; url: string } | null>;
   /** Download a listed file; fails if it is gone. */
   download(ref: FileRefT): Promise<Uint8Array>;
-  /** HEAD a file: its size and time as served now. */
-  head(path: string): Promise<EverefHead>;
   /** Re-read holds other behaviors recorded since the run started. */
   refreshHold(): Promise<void>;
   /**
-   * A reuse key to store. When a download's size differed from its index
-   * entry, the key also names the file as served (`;served=path@size@time`),
-   * so a later run can check it with a HEAD; without a `Last-Modified` to go
-   * by, it is marked `;unverified` and never matches again.
+   * A reuse key to store: marked unverified (so it never matches again) when
+   * a download's size differed from its index entry.
    */
   key(k: string): string;
   /** True when this file's download differed in size from its index entry. */
@@ -934,10 +929,7 @@ export function fitBudget<T>(
 
 /**
  * A stored result for the same query whose source files are unchanged, or
- * null. `key` names the field holding the source key, `value` the key the
- * index gives now. A stored key that adds `;served=` entries was made from a
- * file that differed from its index entry: it is reused only while the index
- * entry is still the same and a HEAD shows each file served as it was then.
+ * null. `key` names the field holding the source key.
  */
 async function reusable<T extends Record<string, unknown>>(
   run: Run,
@@ -952,47 +944,9 @@ async function reusable<T extends Record<string, unknown>>(
   const parsed = schema.safeParse(await context.readResource(instance));
   if (!parsed.success) return null;
   const rec = parsed.data as Record<string, unknown>;
+  if (rec[key] !== value) return null;
   if (JSON.stringify(rec.query) !== JSON.stringify(query)) return null;
-  const stored = rec[key];
-  if (stored === value) return parsed.data;
-  if (typeof stored !== "string" || !stored.startsWith(`${value};served=`)) {
-    return null;
-  }
-  const files = servedFiles(stored.slice(value.length));
-  if (files === null) return null;
-  for (const f of files) {
-    const now = await run.head(f.path);
-    if (
-      now.status !== 200 || now.size !== f.size ||
-      now.lastModified?.trim() !== f.lastModified
-    ) {
-      context.logger.info(
-        "{url}: changed since the stored result (served {size} bytes, {lastModified}); downloading it again",
-        { url: now.url, size: now.size, lastModified: now.lastModified },
-      );
-      return null;
-    }
-    context.logger.info(
-      "{url}: its index entry is still out of date, but a HEAD shows the file unchanged since {lastModified}",
-      { url: now.url, lastModified: f.lastModified },
-    );
-  }
   return parsed.data;
-}
-
-/** Parse `;served=path@size@time` entries; null if any is malformed. */
-export function servedFiles(
-  suffix: string,
-): Array<{ path: string; size: number; lastModified: string }> | null {
-  const parts = suffix.split(";served=");
-  if (parts[0] !== "" || parts.length < 2) return null;
-  const out = [];
-  for (const part of parts.slice(1)) {
-    const m = /^([^@;]+)@(\d+)@([^@;]+)$/.exec(part);
-    if (!m) return null;
-    out.push({ path: m[1], size: Number(m[2]), lastModified: m[3] });
-  }
-  return out;
 }
 
 /** Write a reused record again, marked as stored. */
@@ -1052,10 +1006,7 @@ async function withClient<T extends MethodResult>(
   });
   let recordedUntil = started?.until ?? 0;
   let refreshedAt = 0;
-  // Downloads whose size differed from their index entry: with the time and
-  // size they were served at, or (no Last-Modified) only marked unverified.
-  const served: Array<{ path: string; size: number; lastModified: string }> =
-    [];
+  // Downloads whose size differed from their index entry.
   const unverified: string[] = [];
   const indexes = new Map<string, { doc: IndexDocT; url: string } | null>();
   // Long runs take on holds other behaviors record meanwhile.
@@ -1106,44 +1057,26 @@ async function withClient<T extends MethodResult>(
       // A body whose size differs from its index entry is from another time:
       // the index and the file are cached separately (Cloudflare), and some
       // files (wars-current.json) are rewritten without their index. The body
-      // is used, and the result is keyed on the file as served (its
-      // Last-Modified and size), which a later run checks with a HEAD while
-      // the index entry stays the same. (Compressed files are served as they
-      // are, and JSON compressed for transfer is decoded by fetch, so sizes
-      // compare exactly.)
+      // is used, but the result is keyed as unverified so it is never reused.
+      // Nothing else can tell whether the file changed without downloading
+      // it: it carries no ETag, and its Last-Modified is when Cloudflare
+      // fetched it, not when it was written. (Compressed files are served as
+      // they are, and JSON compressed for transfer is decoded by fetch, so
+      // sizes compare exactly.)
       if (ref.size > 0 && resp.body.length !== ref.size) {
-        const lastModified = resp.lastModified?.trim() ?? "";
-        if (lastModified !== "" && !/[;@]/.test(ref.path)) {
-          served.push({ path: ref.path, size: resp.body.length, lastModified });
-        } else {
-          unverified.push(ref.path);
-        }
+        unverified.push(ref.path);
         context.logger.info(
-          "{url}: got {got} bytes but its index lists {listed}: the file and its index are from different times; {reuse}",
-          {
-            url: ref.url,
-            got: resp.body.length,
-            listed: ref.size,
-            reuse: lastModified !== ""
-              ? `the result is kept for reuse while the file is still served as of ${lastModified} (checked with a HEAD request)`
-              : "the file has no Last-Modified, so this result won't be reused",
-          },
+          "{url}: got {got} bytes but its index lists {listed}: the file and its index are from different times, so this result won't be reused",
+          { url: ref.url, got: resp.body.length, listed: ref.size },
         );
       }
       return resp.body;
     },
-    async head(path) {
-      await maybeRefresh();
-      return await client.head(path);
-    },
     key(k) {
-      if (unverified.length > 0) return `${k};unverified`;
-      return k +
-        served.map((f) => `;served=${f.path}@${f.size}@${f.lastModified}`)
-          .join("");
+      return unverified.length > 0 ? `${k};unverified` : k;
     },
     mismatched(path) {
-      return unverified.includes(path) || served.some((f) => f.path === path);
+      return unverified.includes(path);
     },
     async refreshHold() {
       const shared = await storedHold(context, host, now(), warnedHolds);
