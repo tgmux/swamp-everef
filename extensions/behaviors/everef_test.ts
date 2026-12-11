@@ -464,7 +464,7 @@ Deno.test("structures latest, filtered by region", async () => {
     maxStructures: 5000,
   }, structuresSite());
   const rec = w["structures-latest"];
-  assertEquals(rec.totalInFile, 3);
+  assertEquals(rec.totalInFile, 123); // 3 + 120 filler
   assertEquals(
     (rec.structures as Array<{ structure_id: number }>).map((s) =>
       s.structure_id
@@ -485,6 +485,26 @@ Deno.test("structures for a day reads the day's first snapshot", async () => {
     (rec.structures as Array<{ name: string }>)[0].name,
     "Amarr - Trade Hub",
   );
+});
+
+Deno.test("an empty structures snapshot fails instead of being stored", async () => {
+  const s = site({
+    structures: [{ name: "structures-latest.v2.json", body: "{}" }],
+  });
+  const ctx = createModelTestContext({ globalArgs });
+  await assertRejects(
+    () =>
+      M.structures.execute({
+        day: "latest",
+        maxStructures: 5000,
+        _fetch: s.fetch,
+        _sleep: noSleep,
+        _now: now,
+      }, ctx.context),
+    Error,
+    "empty or truncated",
+  );
+  assertEquals(ctx.getWrittenResources().length, 0);
 });
 
 Deno.test("structures for a finished year points at the yearly rollup", async () => {
@@ -1141,7 +1161,7 @@ Deno.test("publicContracts filters by item type and attaches items, bids and dyn
     regionIds: [10000002],
   }, contractsSite());
   const rec = w["contracts-latest"];
-  assertEquals(rec.contractsInSnapshot, 4);
+  assertEquals(rec.contractsInSnapshot, 124); // 4 + 120 filler
   const contracts = rec.contracts as Array<Record<string, unknown>>;
   assertEquals(contracts.map((c) => c.contract_id), [500]);
   assertEquals(contracts[0].title, "PLEX, cheap");
@@ -1237,6 +1257,22 @@ Deno.test("a stored hold ends a day after it was recorded, whatever its until", 
     "everef-hold": hold(2 * 86_400_000),
   });
   assertEquals(w["killmails-totals"].days, { "2026-12-09": 5 });
+});
+
+Deno.test("a hold recorded with a clock running ahead is ignored", async () => {
+  const totals = () => Response.json({ "20261209": 5 });
+  for (const recordedAt of ["2036-12-08T00:00:00.000Z", "not a time"]) {
+    const s = site({}, { "killmails/totals.json": totals });
+    const { w } = await run("killmailTotals", {}, s, {
+      "everef-hold": {
+        until: "2036-12-08T01:00:00.000Z",
+        reason: "HTTP 429",
+        host: "data.everef.net",
+        recordedAt,
+      },
+    });
+    assertEquals(w["killmails-totals"].days, { "2026-12-09": 5 });
+  }
 });
 
 Deno.test("a pause waited out during the run is not recorded", async () => {

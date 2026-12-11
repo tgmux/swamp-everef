@@ -81,7 +81,13 @@ const FIRST_ACTIVITY_DAY = "2017-11-29";
 const FIRST_ORDERS_TIME = "2021-06-19T00:00:00Z";
 const FIRST_CONTRACTS_TIME = "2021-06-17T00:00:00Z"; // first v2 snapshot
 const FIRST_MARKET_HISTORY_DAY = "2003-05-06"; // EVE's launch; files start later
-const MIN_SNAPSHOT_ORDERS = 100_000; // fewer: an empty or truncated snapshot
+const MIN_SNAPSHOT_ORDERS = 100_000;
+/**
+ * Fewest structures or contracts a snapshot may hold: EVE Ref has published
+ * empty or truncated files, and a stored empty answer would be reused.
+ * (Real ones: 1,000-20,000 structures, ~45,000 contracts.)
+ */
+const MIN_SNAPSHOT_ROWS = 100; // fewer: an empty or truncated snapshot
 const MAX_SNAPSHOT_TRIES = 4;
 const THE_FORGE = 10000002;
 /**
@@ -90,6 +96,8 @@ const THE_FORGE = 10000002;
  * reused.
  */
 const RESULT_VERSION = 3;
+/** How far ahead a hold's recordedAt may be (another machine's clock). */
+const CLOCK_SKEW_MS = 3_600_000;
 /**
  * Most JSON one result's rows may take. swamp stops returning a run's
  * resources inline past 16 MiB; rows past this budget are dropped and the
@@ -325,7 +333,7 @@ const ActivityRoute = z.object({
   route: z.enum(["kills", "jumps"]),
   files: z.number().int(),
   missingHours: z.array(z.number().int()).describe(
-    "UTC hours of the day (0-23) without a file, up to the current hour for today",
+    "UTC hours of the day (0-23) without a file; for today, up to the last full hour",
   ),
   hours: z.array(ActivityHour),
 });
@@ -381,7 +389,7 @@ const MarketOrdersRecord = z.object({
   file: FileRef.describe("The snapshot used"),
   snapshotTime: z.string().nullable(),
   rejected: z.array(Rejected).describe(
-    "Snapshots skipped as empty or truncated (fewer than 100,000 orders)",
+    "Snapshots skipped as corrupt, malformed, or empty or truncated (fewer than 100,000 orders)",
   ),
   candidatesKey: z.string(),
   fetchedAt: z.string(),
@@ -620,6 +628,8 @@ interface Run {
    * a download's size differed from its index entry.
    */
   key(k: string): string;
+  /** True when this file's download differed in size from its index entry. */
+  unverified(path: string): boolean;
 }
 
 /** Parse an ISO time; 0 when absent or malformed. */
@@ -673,16 +683,28 @@ async function acrossBehaviors(
 async function storedHold(
   context: MethodContext,
   host: string,
+  now: number,
 ): Promise<Hold | null> {
   let hold: Hold | null = null;
   for (const rec of await acrossBehaviors(context, HOLD_INSTANCE)) {
     if (typeof rec.host === "string" && rec.host !== host) continue;
-    // No hold lasts more than a day from when it was recorded, so one that
-    // was stored far in the future (older code, a wrong clock) still ends.
+    // No hold lasts more than a day from when it was recorded, so one stored
+    // far in the future (older code) still ends. A record without a time, or
+    // recorded more than an hour in the future (a clock running ahead), can't
+    // be bounded that way: it is ignored rather than block every run.
     const recordedAt = ms(rec.recordedAt);
-    const until = recordedAt > 0
-      ? Math.min(ms(rec.until), recordedAt + MAX_HOLD_MS)
-      : ms(rec.until);
+    if (recordedAt === 0 || recordedAt > now + CLOCK_SKEW_MS) {
+      context.logger.warning(
+        "ignoring {instance} with recordedAt {recordedAt}: missing or in the future (until {until})",
+        {
+          instance: HOLD_INSTANCE,
+          recordedAt: String(rec.recordedAt),
+          until: String(rec.until),
+        },
+      );
+      continue;
+    }
+    const until = Math.min(ms(rec.until), recordedAt + MAX_HOLD_MS);
     if (until === 0) continue;
     if (!hold || until > hold.until) {
       hold = {
@@ -822,6 +844,18 @@ function timeKey(t: number): string {
   }`;
 }
 
+/** Size of a value as UTF-8 JSON. */
+function jsonBytes(value: unknown): number {
+  const json = JSON.stringify(value);
+  let n = json.length;
+  for (let i = 0; i < json.length; i++) {
+    const c = json.charCodeAt(i);
+    // Code units past ASCII take 2-3 bytes; a surrogate pair (2 units) takes 4.
+    if (c >= 0x80) n += c < 0x800 ? 1 : (c >= 0xd800 && c < 0xe000) ? 1 : 2;
+  }
+  return n;
+}
+
 /**
  * How many leading `items` fit in {@link RECORD_BUDGET} as JSON; logs when
  * some don't.
@@ -834,7 +868,7 @@ export function fitBudget<T>(
 ): T[] {
   let size = 0;
   for (let i = 0; i < items.length; i++) {
-    size += JSON.stringify(items[i]).length + 1;
+    size += jsonBytes(items[i]) + 1;
     if (size > budget) {
       context.logger.warning(
         "only {kept} of {total} {what} fit in one result ({budget} bytes of JSON); the rest are dropped and the result is marked truncated",
@@ -900,13 +934,13 @@ async function withClient<T extends MethodResult>(
   const g = context.globalArgs;
   const method = context.methodName ?? "method";
   const host = new URL(g.baseUrl).host;
-  const started = await storedHold(context, host);
+  const now = injected._now ?? Date.now;
+  const started = await storedHold(context, host, now());
   const log = (
     level: EverefLogLevel,
     message: string,
     properties: Record<string, unknown>,
   ) => context.logger[level](message, properties);
-  const now = injected._now ?? Date.now;
   const client = new EverefClient({
     userAgent: g.userAgent,
     baseUrl: g.baseUrl,
@@ -988,8 +1022,11 @@ async function withClient<T extends MethodResult>(
     key(k) {
       return unverified.length > 0 ? `${k};unverified` : k;
     },
+    unverified(path) {
+      return unverified.includes(path);
+    },
     async refreshHold() {
-      const shared = await storedHold(context, host);
+      const shared = await storedHold(context, host, now());
       client.adoptHold(shared);
       if (shared) recordedUntil = Math.max(recordedUntil, shared.until);
     },
@@ -1486,8 +1523,19 @@ async function structuresMethod(
     matched++;
     out.push({ ...s, structure_id: id });
   }
+  if (total < MIN_SNAPSHOT_ROWS) {
+    throw new EverefError(
+      `${ref.url}: ${total} structures (fewer than ${MIN_SNAPSHOT_ROWS}: empty or truncated); not stored`,
+      200,
+      ref.url,
+    );
+  }
   out.sort((a, b) => a.structure_id - b.structure_id);
-  const kept = out.slice(0, args.maxStructures);
+  const kept = fitBudget(
+    run.context,
+    out.slice(0, args.maxStructures),
+    "structures",
+  );
   const handle = await run.context.writeResource("structures", instance, {
     snapshot: args.day,
     snapshotTime: ref.fileTime ?? ref.lastModified,
@@ -1967,7 +2015,7 @@ export function bestOrders(
   let size = 0, budgetCut = false;
   for (const o of byRank) {
     if (kept.length >= max) break;
-    size += JSON.stringify(o).length + 1;
+    size += jsonBytes(o) + 1;
     if (size > budget) {
       budgetCut = true;
       break;
@@ -2155,7 +2203,12 @@ async function marketOrdersMethod(
       );
       csv.end();
     } catch (err) {
-      if (err instanceof TooLargeError || run.context.signal?.aborted) {
+      // A body that didn't match its index entry is a download problem (a
+      // file being replaced), not a bad snapshot to skip.
+      if (
+        err instanceof TooLargeError || run.context.signal?.aborted ||
+        run.unverified(ref.path)
+      ) {
         throw err;
       }
       rejected.push({ file: ref.name, reason: errText(err).slice(0, 300) });
@@ -2393,6 +2446,13 @@ async function contractsMethod(
         has(issuers, c.issuer_id) && has(corps, c.issuer_corporation_id);
     },
   );
+  if (inSnapshot < MIN_SNAPSHOT_ROWS) {
+    throw new EverefError(
+      `${ref.url}: ${inSnapshot} contracts (fewer than ${MIN_SNAPSHOT_ROWS}: empty or truncated); not stored`,
+      200,
+      ref.url,
+    );
+  }
   const selected = new Set(contracts.map((c) => c.contract_id as number));
   if (types) {
     const withType = new Set<number>();

@@ -189,8 +189,9 @@ function readBlock(
   const selectors = new Uint8Array(nSelectors);
   for (let i = 0; i < nSelectors; i++) {
     let j = 0;
-    for (; reader.read(1); j++) {
-      if (j >= groupCount) {
+    while (reader.read(1)) {
+      // Checked inside the loop too, so a long run of 1 bits stops early.
+      if (++j >= groupCount) {
         throw new Bzip2Error("bzip2 data error: bad selector");
       }
     }

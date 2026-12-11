@@ -25,5 +25,605 @@
     "structure_id": 1099999999999,
     "is_gettable_structure": false,
     "region_id": 10000002
+  },
+  "1100000000000": {
+    "structure_id": 1100000000000,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000001": {
+    "structure_id": 1100000000001,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000002": {
+    "structure_id": 1100000000002,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000003": {
+    "structure_id": 1100000000003,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000004": {
+    "structure_id": 1100000000004,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000005": {
+    "structure_id": 1100000000005,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000006": {
+    "structure_id": 1100000000006,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000007": {
+    "structure_id": 1100000000007,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000008": {
+    "structure_id": 1100000000008,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000009": {
+    "structure_id": 1100000000009,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000010": {
+    "structure_id": 1100000000010,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000011": {
+    "structure_id": 1100000000011,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000012": {
+    "structure_id": 1100000000012,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000013": {
+    "structure_id": 1100000000013,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000014": {
+    "structure_id": 1100000000014,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000015": {
+    "structure_id": 1100000000015,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000016": {
+    "structure_id": 1100000000016,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000017": {
+    "structure_id": 1100000000017,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000018": {
+    "structure_id": 1100000000018,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000019": {
+    "structure_id": 1100000000019,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000020": {
+    "structure_id": 1100000000020,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000021": {
+    "structure_id": 1100000000021,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000022": {
+    "structure_id": 1100000000022,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000023": {
+    "structure_id": 1100000000023,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000024": {
+    "structure_id": 1100000000024,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000025": {
+    "structure_id": 1100000000025,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000026": {
+    "structure_id": 1100000000026,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000027": {
+    "structure_id": 1100000000027,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000028": {
+    "structure_id": 1100000000028,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000029": {
+    "structure_id": 1100000000029,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000030": {
+    "structure_id": 1100000000030,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000031": {
+    "structure_id": 1100000000031,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000032": {
+    "structure_id": 1100000000032,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000033": {
+    "structure_id": 1100000000033,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000034": {
+    "structure_id": 1100000000034,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000035": {
+    "structure_id": 1100000000035,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000036": {
+    "structure_id": 1100000000036,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000037": {
+    "structure_id": 1100000000037,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000038": {
+    "structure_id": 1100000000038,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000039": {
+    "structure_id": 1100000000039,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000040": {
+    "structure_id": 1100000000040,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000041": {
+    "structure_id": 1100000000041,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000042": {
+    "structure_id": 1100000000042,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000043": {
+    "structure_id": 1100000000043,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000044": {
+    "structure_id": 1100000000044,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000045": {
+    "structure_id": 1100000000045,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000046": {
+    "structure_id": 1100000000046,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000047": {
+    "structure_id": 1100000000047,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000048": {
+    "structure_id": 1100000000048,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000049": {
+    "structure_id": 1100000000049,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000050": {
+    "structure_id": 1100000000050,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000051": {
+    "structure_id": 1100000000051,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000052": {
+    "structure_id": 1100000000052,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000053": {
+    "structure_id": 1100000000053,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000054": {
+    "structure_id": 1100000000054,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000055": {
+    "structure_id": 1100000000055,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000056": {
+    "structure_id": 1100000000056,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000057": {
+    "structure_id": 1100000000057,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000058": {
+    "structure_id": 1100000000058,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000059": {
+    "structure_id": 1100000000059,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000060": {
+    "structure_id": 1100000000060,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000061": {
+    "structure_id": 1100000000061,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000062": {
+    "structure_id": 1100000000062,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000063": {
+    "structure_id": 1100000000063,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000064": {
+    "structure_id": 1100000000064,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000065": {
+    "structure_id": 1100000000065,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000066": {
+    "structure_id": 1100000000066,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000067": {
+    "structure_id": 1100000000067,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000068": {
+    "structure_id": 1100000000068,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000069": {
+    "structure_id": 1100000000069,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000070": {
+    "structure_id": 1100000000070,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000071": {
+    "structure_id": 1100000000071,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000072": {
+    "structure_id": 1100000000072,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000073": {
+    "structure_id": 1100000000073,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000074": {
+    "structure_id": 1100000000074,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000075": {
+    "structure_id": 1100000000075,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000076": {
+    "structure_id": 1100000000076,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000077": {
+    "structure_id": 1100000000077,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000078": {
+    "structure_id": 1100000000078,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000079": {
+    "structure_id": 1100000000079,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000080": {
+    "structure_id": 1100000000080,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000081": {
+    "structure_id": 1100000000081,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000082": {
+    "structure_id": 1100000000082,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000083": {
+    "structure_id": 1100000000083,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000084": {
+    "structure_id": 1100000000084,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000085": {
+    "structure_id": 1100000000085,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000086": {
+    "structure_id": 1100000000086,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000087": {
+    "structure_id": 1100000000087,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000088": {
+    "structure_id": 1100000000088,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000089": {
+    "structure_id": 1100000000089,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000090": {
+    "structure_id": 1100000000090,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000091": {
+    "structure_id": 1100000000091,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000092": {
+    "structure_id": 1100000000092,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000093": {
+    "structure_id": 1100000000093,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000094": {
+    "structure_id": 1100000000094,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000095": {
+    "structure_id": 1100000000095,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000096": {
+    "structure_id": 1100000000096,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000097": {
+    "structure_id": 1100000000097,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000098": {
+    "structure_id": 1100000000098,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000099": {
+    "structure_id": 1100000000099,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000100": {
+    "structure_id": 1100000000100,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000101": {
+    "structure_id": 1100000000101,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000102": {
+    "structure_id": 1100000000102,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000103": {
+    "structure_id": 1100000000103,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000104": {
+    "structure_id": 1100000000104,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000105": {
+    "structure_id": 1100000000105,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000106": {
+    "structure_id": 1100000000106,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000107": {
+    "structure_id": 1100000000107,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000108": {
+    "structure_id": 1100000000108,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000109": {
+    "structure_id": 1100000000109,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000110": {
+    "structure_id": 1100000000110,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000111": {
+    "structure_id": 1100000000111,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000112": {
+    "structure_id": 1100000000112,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000113": {
+    "structure_id": 1100000000113,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000114": {
+    "structure_id": 1100000000114,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000115": {
+    "structure_id": 1100000000115,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000116": {
+    "structure_id": 1100000000116,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000117": {
+    "structure_id": 1100000000117,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000118": {
+    "structure_id": 1100000000118,
+    "is_gettable_structure": false,
+    "region_id": 10000099
+  },
+  "1100000000119": {
+    "structure_id": 1100000000119,
+    "is_gettable_structure": false,
+    "region_id": 10000099
   }
 }

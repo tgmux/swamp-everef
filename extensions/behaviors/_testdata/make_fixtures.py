@@ -125,6 +125,11 @@ structures = {
                       "type_id": 35832, "structure_id": 1021011818054, "region_id": 10000002},
     "1099999999999": {"structure_id": 1099999999999, "is_gettable_structure": False, "region_id": 10000002},
 }
+# Filler in an unused region: the behavior rejects a snapshot with fewer
+# than 100 structures as empty or truncated.
+for i in range(120):
+    sid = 1100000000000 + i
+    structures[str(sid)] = {"structure_id": sid, "is_gettable_structure": False, "region_id": 10000099}
 write("structures-latest.v2.json", json.dumps(structures).encode())
 write("structures-2026-12-10_00-41-07.v2.json.bz2", bz2.compress(json.dumps(structures).encode()))
 
@@ -152,6 +157,12 @@ contracts = (
     ",courier,1000.0,2026-12-11T08:00:00Z,10000002,60003760,30000142,20000020,,\n"
     "0.0,503,2026-12-20T00:00:00Z,2026-12-01T00:00:00Z,0,60008494,98000001,9001,7.0,0.0,60008494,"
     "123,item_exchange,1.0,2026-12-11T08:00:00Z,10000043,60008494,30002187,20000322,,\n"
+)
+# Filler in an unused region (fewer than 100 contracts is rejected as empty).
+contracts += "".join(
+    f"0.0,{900000 + i},2026-12-20T00:00:00Z,2026-12-01T00:00:00Z,0,60000001,98000099,9099,1.0,0.0,60000001,"
+    f",item_exchange,1.0,2026-12-11T08:00:00Z,10000099,60000001,30000001,20000001,,\n"
+    for i in range(120)
 )
 items = (
     "is_blueprint_copy,is_included,item_id,material_efficiency,quantity,record_id,runs,time_efficiency,type_id,"
