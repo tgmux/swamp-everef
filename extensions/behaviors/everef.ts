@@ -22,7 +22,6 @@ import {
   DEFAULT_BASE_URL,
   EverefClient,
   EverefError,
-  EverefHoldError,
   type EverefLogLevel,
   type Hold,
   MIN_INTERVAL_FLOOR_MS,
@@ -32,6 +31,7 @@ import {
   bunzip2Chunks,
   columnIndex,
   CsvStream,
+  TooLargeError,
   untar,
 } from "./_lib/archive.ts";
 
@@ -83,6 +83,13 @@ const FIRST_MARKET_HISTORY_DAY = "2003-05-06"; // EVE's launch; files start late
 const MIN_SNAPSHOT_ORDERS = 100_000; // fewer: an empty or truncated snapshot
 const MAX_SNAPSHOT_TRIES = 4;
 const THE_FORGE = 10000002;
+/**
+ * Most JSON one result's rows may take. swamp stops returning a run's
+ * resources inline past 16 MiB; rows past this budget are dropped and the
+ * result is marked truncated.
+ */
+const RECORD_BUDGET = 12 * 1024 * 1024;
+const REFRESH_HOLD_EVERY = 20; // requests between re-reads of the shared hold
 
 // ---------------------------------------------------------------------------
 // Schemas: EVE Ref
@@ -246,6 +253,7 @@ const StructuresRecord = z.object({
 
 const FileRecord = z.object({
   path: z.string(),
+  query: z.record(z.string(), z.unknown()),
   file: FileRef,
   sourceKey: z.string(),
   fetchedAt: z.string(),
@@ -355,6 +363,7 @@ const Order = z.object({
   duration: z.number().nullable(),
   issued: z.string(),
 });
+type OrderT = z.infer<typeof Order>;
 
 const Rejected = z.object({ file: z.string(), reason: z.string() });
 
@@ -770,7 +779,14 @@ function checkAt(
 ): number | null {
   if (at === "latest") return null;
   const t = Date.parse(at);
-  if (Number.isNaN(t)) throw new Error(`invalid time ${at}`);
+  // Date.parse rolls impossible times over (02-30 -> 03-02, 24:00 -> next day).
+  const given = at.replace(/Z$/, "").replace(/\.\d+$/, "");
+  if (
+    Number.isNaN(t) ||
+    new Date(t).toISOString().slice(0, given.length) !== given
+  ) {
+    throw new Error(`invalid time ${at}`);
+  }
   if (t > now) throw new Error(`time ${at} is in the future`);
   if (t < Date.parse(min)) {
     throw new Error(`${what} start on ${min.slice(0, 10)}; ${at} is earlier`);
@@ -778,12 +794,31 @@ function checkAt(
   return t;
 }
 
-/** A compact, data-name-safe form of a time: 20261210-1215. */
+/** A compact, data-name-safe form of a time: 20261210-121500. */
 function timeKey(t: number): string {
   const iso = new Date(t).toISOString();
-  return `${iso.slice(0, 10).replaceAll("-", "")}-${iso.slice(11, 13)}${
-    iso.slice(14, 16)
+  return `${iso.slice(0, 10).replaceAll("-", "")}-${
+    iso.slice(11, 19).replaceAll(":", "")
   }`;
+}
+
+/**
+ * How many leading `items` fit in {@link RECORD_BUDGET} as JSON; logs when
+ * some don't.
+ */
+function fitBudget<T>(context: MethodContext, items: T[], what: string): T[] {
+  let size = 0;
+  for (let i = 0; i < items.length; i++) {
+    size += JSON.stringify(items[i]).length + 1;
+    if (size > RECORD_BUDGET) {
+      context.logger.warning(
+        "only {kept} of {total} {what} fit in one result ({budget} bytes of JSON); the rest are dropped and the result is marked truncated",
+        { kept: i, total: items.length, what, budget: RECORD_BUDGET },
+      );
+      return items.slice(0, i);
+    }
+  }
+  return items;
 }
 
 /**
@@ -862,7 +897,15 @@ async function withClient<T extends MethodResult>(
     log,
   });
   let recordedUntil = started?.until ?? 0;
+  let refreshedAt = 0;
   const indexes = new Map<string, { doc: IndexDocT; url: string } | null>();
+  // Long runs take on holds other behaviors record meanwhile.
+  const maybeRefresh = async () => {
+    if (client.requestCount - refreshedAt >= REFRESH_HOLD_EVERY) {
+      refreshedAt = client.requestCount;
+      await run.refreshHold();
+    }
+  };
   const run: Run = {
     client,
     context,
@@ -870,6 +913,7 @@ async function withClient<T extends MethodResult>(
     async index(dir) {
       const clean = dir.replace(/^\/+|\/+$/g, "");
       if (indexes.has(clean)) return indexes.get(clean)!;
+      await maybeRefresh();
       const resp = await client.getJson<unknown>(
         clean === "" ? "index.json" : `${clean}/index.json`,
       );
@@ -891,6 +935,7 @@ async function withClient<T extends MethodResult>(
       return result;
     },
     async download(ref) {
+      await maybeRefresh();
       const resp = await client.get(ref.path);
       if (resp.status === 404) {
         throw new EverefError(
@@ -1280,9 +1325,10 @@ async function killmailsMethod(
     }
   }
   kills.sort((a, b) => a.killmail_id - b.killmail_id);
+  const keptKills = fitBudget(run.context, kills, "kills");
   run.context.logger.info(
     "{day}: {matched} of {ofDay} kills match; {count} stored",
-    { day, matched, ofDay, count: kills.length },
+    { day, matched, ofDay, count: keptKills.length },
   );
   const handle = await run.context.writeResource("killmails", instance, {
     day,
@@ -1296,9 +1342,9 @@ async function killmailsMethod(
     duplicates,
     killsOfDay: ofDay,
     matched,
-    count: kills.length,
-    truncated: matched > kills.length,
-    kills,
+    count: keptKills.length,
+    truncated: matched > keptKills.length,
+    kills: keptKills,
   });
   return { dataHandles: [handle] };
 }
@@ -1571,6 +1617,7 @@ async function marketHistoryMethod(
     a.date < b.date ? -1 : a.date > b.date ? 1 : a.region_id - b.region_id ||
       a.type_id - b.type_id
   );
+  const keptRows = fitBudget(run.context, rows, "market history rows");
   if (missing.length > 0) {
     run.context.logger.info("no market history file for {days}", {
       days: missing.join(", "),
@@ -1586,11 +1633,26 @@ async function marketHistoryMethod(
     fetchedAt: new Date(run.now()).toISOString(),
     source: "everef",
     matched,
-    count: rows.length,
-    truncated: matched > rows.length,
-    rows,
+    count: keptRows.length,
+    truncated: matched > keptRows.length,
+    rows: keptRows,
   });
   return { dataHandles: [handle] };
+}
+
+/** UTC hours 0..lastHour that no file's time falls in. */
+function missingHoursOf(
+  hours: Array<{ fileTime: string | null }>,
+  lastHour: number,
+): number[] {
+  const seen = new Set<number>();
+  for (const h of hours) {
+    const t = h.fileTime ? Date.parse(h.fileTime) : NaN;
+    if (!Number.isNaN(t)) seen.add(new Date(t).getUTCHours());
+  }
+  const out: number[] = [];
+  for (let h = 0; h <= lastHour; h++) if (!seen.has(h)) out.push(h);
+  return out;
 }
 
 /** `systemActivity`: ESI's hourly per-system kills and jumps, for one day. */
@@ -1604,17 +1666,18 @@ async function activityMethod(
   const query = { routes, systemIds: idList(args.systemIds) };
   const instance = named(`activity-${day}`, args.label);
   const perRoute: Array<{ route: "kills" | "jumps"; refs: FileRefT[] }> = [];
+  const missing: string[] = [];
   for (const route of routes) {
     const dir = `system-${route}/history/${day.slice(0, 4)}/${day}`;
     const idx = await run.index(dir);
     if (!idx) {
-      throw new EverefError(
+      missing.push(
         `no system-${route} files for ${day} (${dir}/index.json returned 404; EVE Ref has none for 2019-01-10..2021-06-30)${
           missingDayHint(`system-${route}`, day, run.now())
         }`,
-        404,
-        run.client.urlOf(`${dir}/index.json`),
       );
+      perRoute.push({ route, refs: [] });
+      continue;
     }
     const refs = idx.doc.files
       .filter((f) => f.name.endsWith(".json.bz2"))
@@ -1622,8 +1685,24 @@ async function activityMethod(
       .map((f) => fileRef(run.client.baseUrl, dir, f));
     perRoute.push({ route, refs });
   }
+  if (missing.length === routes.length) {
+    throw new EverefError(
+      missing.join("; "),
+      404,
+      run.client.urlOf(
+        `system-${routes[0]}/history/${day.slice(0, 4)}/${day}/index.json`,
+      ),
+    );
+  }
+  for (const m of missing) {
+    run.context.logger.warning("{message}; that route is stored empty", {
+      message: m,
+    });
+  }
   const all = perRoute.flatMap((r) => r.refs);
   const sourceKey = sourceKeyOf(all);
+  const isToday = day === today(run.now());
+  const lastHour = isToday ? new Date(run.now()).getUTCHours() - 1 : 23;
   const stored = await reusable(
     run.context,
     instance,
@@ -1633,16 +1712,21 @@ async function activityMethod(
     sourceKey,
   );
   if (stored) {
-    return writeStored(run.context, "systemActivity", instance, stored);
+    // Missing hours depend on the time of the run, not only on the files.
+    const routesNow = stored.routes.map((r) => ({
+      ...r,
+      missingHours: missingHoursOf(r.hours, lastHour),
+    }));
+    return writeStored(run.context, "systemActivity", instance, {
+      ...stored,
+      routes: routesNow,
+    });
   }
 
   const systems = idSet(query.systemIds);
-  const isToday = day === today(run.now());
-  const lastHour = isToday ? new Date(run.now()).getUTCHours() - 1 : 23;
   const out: z.infer<typeof ActivityRoute>[] = [];
   for (const { route, refs } of perRoute) {
     const hours: z.infer<typeof ActivityHour>[] = [];
-    const seenHours = new Set<number>();
     for (const ref of refs) {
       const data = parseJson(ref, decoded(ref, await run.download(ref), g));
       if (!Array.isArray(data)) {
@@ -1680,7 +1764,6 @@ async function activityMethod(
       }
       rows.sort((a, b) => a.system_id - b.system_id);
       const t = ms(ref.fileTime) || fileNameTime(ref.name);
-      if (t > 0) seenHours.add(new Date(t).getUTCHours());
       hours.push({
         file: ref.name,
         fileTime: t > 0 ? new Date(t).toISOString() : null,
@@ -1689,11 +1772,12 @@ async function activityMethod(
         rows,
       });
     }
-    const missingHours: number[] = [];
-    for (let h = 0; h <= lastHour; h++) {
-      if (!seenHours.has(h)) missingHours.push(h);
-    }
-    out.push({ route, files: refs.length, missingHours, hours });
+    out.push({
+      route,
+      files: refs.length,
+      missingHours: missingHoursOf(hours, lastHour),
+      hours,
+    });
   }
   const handle = await run.context.writeResource("systemActivity", instance, {
     day,
@@ -1795,6 +1879,38 @@ export function summarise(g: Group): z.infer<typeof OrderSummary> {
     p5_price: taken > 0 ? round(takenValue / taken) : best,
     wavg_price: volume > 0 ? round(value / volume) : best,
   };
+}
+
+/** Best price first: lowest sell, highest buy. */
+function byBestPrice(a: OrderT, b: OrderT): number {
+  return a.is_buy_order ? b.price - a.price : a.price - b.price;
+}
+
+/**
+ * Up to `max` orders, best prices first in every type and side: each group
+ * is ranked by price, and ranks are taken in turn across groups, so every
+ * type keeps its best orders. Returned sorted by type, side, then price.
+ */
+export function bestOrders(orders: OrderT[], max: number): OrderT[] {
+  const group = (o: OrderT) => o.type_id * 2 + (o.is_buy_order ? 1 : 0);
+  const sorted = [...orders].sort((a, b) =>
+    group(a) - group(b) || byBestPrice(a, b) || a.order_id - b.order_id
+  );
+  if (sorted.length > max) {
+    const rank = new Map<OrderT, number>();
+    let prev = -1, r = 0;
+    for (const o of sorted) {
+      const gk = group(o);
+      r = gk === prev ? r + 1 : 0;
+      prev = gk;
+      rank.set(o, r);
+    }
+    const kept = new Set(
+      [...sorted].sort((a, b) => rank.get(a)! - rank.get(b)!).slice(0, max),
+    );
+    return sorted.filter((o) => kept.has(o));
+  }
+  return sorted;
 }
 
 /** `marketOrders`: one order-book snapshot, filtered and summarised. */
@@ -1912,7 +2028,6 @@ async function marketOrdersMethod(
       const remain = num(f[c.volume_remain], "volume_remain") ?? 0;
       matched++;
       if (args.mode === "orders") {
-        if (orders.length >= args.maxRows) return;
         orders.push({
           order_id: Number(f[c.order_id]),
           location_id: location,
@@ -1951,9 +2066,11 @@ async function marketOrdersMethod(
       grp.prices.push(price);
       grp.volumes.push(remain);
     });
-    let body: Uint8Array;
+    // Download failures (network, timeout, hold, size cap) end the run: only
+    // a file whose content is bad moves on to the next candidate, so a stored
+    // result stays valid while the candidates' etags are unchanged.
+    const body = await run.download(ref);
     try {
-      body = await run.download(ref);
       bunzip2Chunks(
         body,
         (chunk) => csv.push(chunk),
@@ -1962,10 +2079,9 @@ async function marketOrdersMethod(
       );
       csv.end();
     } catch (err) {
-      if (err instanceof EverefHoldError || run.context.signal?.aborted) {
+      if (err instanceof TooLargeError || run.context.signal?.aborted) {
         throw err;
       }
-      if (err instanceof EverefError && err.status !== 404) throw err;
       rejected.push({ file: ref.name, reason: errText(err).slice(0, 300) });
       run.context.logger.warning("snapshot {file} rejected: {reason}", {
         file: ref.name,
@@ -1987,10 +2103,20 @@ async function marketOrdersMethod(
       a.type_id - b.type_id || a.location_id - b.location_id ||
       Number(a.is_buy_order) - Number(b.is_buy_order)
     );
-    const keptSummary = summary.slice(0, args.maxRows);
-    const count = args.mode === "orders" ? orders.length : keptSummary.length;
+    const keptSummary = fitBudget(
+      run.context,
+      summary.slice(0, args.maxRows),
+      "summary rows",
+    );
+    const keptOrders = fitBudget(
+      run.context,
+      bestOrders(orders, args.maxRows),
+      "orders",
+    );
+    const count = args.mode === "orders"
+      ? keptOrders.length
+      : keptSummary.length;
     const available = args.mode === "orders" ? matched : summary.length;
-    orders.sort((a, b) => a.type_id - b.type_id || a.price - b.price);
     run.context.logger.info(
       "{file}: {matched} of {total} orders match; {count} {mode} rows stored",
       { file: ref.name, matched, total, count, mode: args.mode },
@@ -2011,7 +2137,7 @@ async function marketOrdersMethod(
       count,
       truncated: available > count,
       summary: args.mode === "summary" ? keptSummary : [],
-      orders: args.mode === "orders" ? orders : [],
+      orders: args.mode === "orders" ? keptOrders : [],
     });
     return { dataHandles: [handle] };
   }
@@ -2155,7 +2281,9 @@ async function contractsMethod(
   if (meta) {
     try {
       const parsed = JSON.parse(new TextDecoder().decode(meta));
-      if (parsed && typeof parsed === "object") scrape = parsed;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        scrape = parsed;
+      }
     } catch {
       scrape = null;
     }
@@ -2261,7 +2389,7 @@ async function contractsMethod(
       return false;
     });
   }
-  const out = contracts.map((c) => {
+  const all = contracts.map((c) => {
     const id = c.contract_id as number;
     const items = (itemsBy.get(id) ?? []).map((i) => {
       const dyn = typeof i.item_id === "number"
@@ -2281,6 +2409,7 @@ async function contractsMethod(
       ),
     };
   });
+  const out = fitBudget(run.context, all, "contracts");
   run.context.logger.info(
     "{file}: {matched} of {total} contracts match; {count} stored",
     { file: ref.name, matched, total: inSnapshot, count: out.length },

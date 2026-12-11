@@ -280,3 +280,49 @@ Deno.test("retryAfterSeconds reads both forms", () => {
   );
   assertEquals(retryAfterSeconds(new Headers(), now), null);
 });
+
+Deno.test("redirects are followed only within the base URL's origin", async () => {
+  const c = clock();
+  const s = script(
+    () =>
+      new Response(null, {
+        status: 302,
+        headers: { Location: "/moved/y.json" },
+      }),
+    ok('{"a":2}'),
+  );
+  const resp = await client(s.fetch, c).getJson<{ a: number }>("x/y.json");
+  assertEquals(resp.data?.a, 2);
+  assertEquals(s.seen.map((r) => r.url), [
+    `${BASE}/x/y.json`,
+    `${BASE}/moved/y.json`,
+  ]);
+  assertEquals(s.seen[1].ua, UA);
+
+  const away = script(() =>
+    new Response(null, {
+      status: 301,
+      headers: { Location: "https://elsewhere.example/y.json" },
+    })
+  );
+  await assertRejects(
+    () => client(away.fetch, clock()).get("x/y.json"),
+    EverefError,
+    "not followed",
+  );
+  assertEquals(away.seen.length, 1);
+
+  const loop = script(
+    ...Array.from(
+      { length: 5 },
+      () => () =>
+        new Response(null, { status: 307, headers: { Location: "/x/y.json" } }),
+    ),
+  );
+  await assertRejects(
+    () => client(loop.fetch, clock()).get("x/y.json"),
+    EverefError,
+    "up to 3 redirects",
+  );
+  assertEquals(loop.seen.length, 4);
+});

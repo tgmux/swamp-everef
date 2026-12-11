@@ -76,8 +76,8 @@ rewritten: ${{ data.latest("everef", "changes-killmails-2026").attributes.change
 | `file` | any JSON file listed in its directory's index | `file-<path>` |
 | `marketHistory` | `market-history/{YYYY}/market-history-{day}.csv.bz2`, up to 31 days | `market-history-<from>[-<to>]` |
 | `systemActivity` | `system-{kills,jumps}/history/{YYYY}/{day}/*.json.bz2` | `activity-<day>` |
-| `marketOrders` | `market-orders/market-orders-latest.v3.csv.bz2`, or a snapshot near `at` | `market-orders-<latest or YYYYMMDD-HHMM>` |
-| `publicContracts` | `public-contracts/public-contracts-latest.v2.tar.bz2`, or a snapshot near `at` | `contracts-<latest or YYYYMMDD-HHMM>` |
+| `marketOrders` | `market-orders/market-orders-latest.v3.csv.bz2`, or a snapshot near `at` | `market-orders-<latest or YYYYMMDD-HHMMSS>` |
+| `publicContracts` | `public-contracts/public-contracts-latest.v2.tar.bz2`, or a snapshot near `at` | `contracts-<latest or YYYYMMDD-HHMMSS>` |
 
 The methods that filter also take `label`, which is appended to the data name
 (`killmails-2026-12-09-mylabel`), so different queries on the same file keep
@@ -108,11 +108,16 @@ separate results.
   `p5_price` and `wavg_price`. `p5_price` is the volume-weighted average of the
   best 5% of the volume, counting only orders within 10× of the best price, so
   junk orders (for example billions of PLEX wanted at 1 ISK) don't swamp it;
-  `wavg_price` counts every order. `mode=orders` gives the orders. `at` is
-  `latest` or a UTC time from 2021-06-19: the first snapshot at or after it
-  that day, else the closest before. A snapshot with fewer than 100,000
-  orders is treated as empty or truncated (EVE Ref publishes some) and the
-  next candidate is tried, up to four; skipped ones are listed in `rejected`.
+  `wavg_price` counts every order. `mode=orders` gives the orders, sorted by
+  type, side and best price first (lowest sell, highest buy). `maxRows`
+  (default 5000, at most 50,000) caps the rows of either mode; in `orders`
+  mode a cut keeps the best-priced orders of every type and side, taking
+  ranks in turn across them. `at` is `latest` or a UTC time from 2021-06-19:
+  the first snapshot at or after it that day, else the closest before. A
+  snapshot that is corrupt, malformed or has fewer than 100,000 orders is
+  treated as empty or truncated (EVE Ref publishes some) and the next
+  candidate is tried, up to four; skipped ones are listed in `rejected`. A
+  download that fails (network, timeout, size cap) fails the run instead.
   Snapshots are every 30 minutes. Downloading and decoding one takes a few
   seconds (~21 MB compressed, ~225 MB decoded). PLEX orders at Jita are
   reported in region 19000001, EVE's global PLEX market.
@@ -125,7 +130,9 @@ separate results.
 - **`systemActivity`** reads one file per hour per route (48 requests for a
   day). Without `systemIds` it stores hourly totals only; with them, it also
   keeps those systems' rows (a system missing from a file had 0 that hour).
-  `missingHours` lists UTC hours with no file. `fileTime` is when EVE Ref
+  `missingHours` lists UTC hours with no file (for today, up to the last full
+  hour; recomputed when a stored result is reused). If only one route has
+  files for the day, the other is stored with no hours. `fileTime` is when EVE Ref
   fetched the file: the counts cover roughly the hour before ESI last updated
   them.
 - **`publicContracts`** needs a filter: `contractIds`, `regionIds`,
@@ -149,15 +156,23 @@ separate results.
 - **Big files are filtered, not stored.** Files are decoded in memory (bzip2
   by a TypeScript port of seek-bzip's decoder, tar by a small reader), and
   only what matches is stored. Each download is capped by `maxDownloadMB` (default 64,
-  as sent) and each decoded file by `maxDecodedMB` (default 512); a run that
-  reads an order-book snapshot needs ~1 GB of memory at its peak.
+  as sent) and each decoded file by `maxDecodedMB` (default 512). An
+  order-book snapshot is decoded and parsed as a stream: such a run peaked at
+  ~320 MB of memory. Killmail and contract archives are decoded whole
+  (40–60 MB) before reading.
+- **Results fit in one record.** swamp stops returning a run's data inline
+  past 16 MiB, so the kept rows of a result are limited to about 12 MB of
+  JSON; past that the rest are dropped, `truncated` is set and a warning is
+  logged. This matters mainly for `killmails` with a large `maxKills`.
 - **Unchanged files are not downloaded again.** Each result records its source
   files' etag, size and modification time from `index.json`. If they are
   unchanged and the query is the same, the stored result is written again
   with `source: stored`, at the cost of one index request.
 - **Politeness.** Every request carries your User-Agent. Requests of one run
   are at least `minIntervalMs` apart (default 200 ms = 5/s, floor 100 ms), the
-  first one included. Only plain paths under the base URL are requested.
+  first one included. Only plain paths under the base URL are requested, and
+  redirects are followed (up to 3) only within the base URL's origin. Runs
+  that send many requests re-read the shared hold every 20 requests.
 - **Refusals.** HTTP 420 and 429 pause requests for at least 60 s
   (`Retry-After` if longer), and 403 for an hour. A pause up to
   `maxWaitSeconds` (default 60) is waited out; a longer one fails the run and

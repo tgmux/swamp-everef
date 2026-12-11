@@ -1,6 +1,12 @@
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.19";
 import { createModelTestContext } from "jsr:@swamp-club/swamp-testing@0.20261209.87";
-import { behavior, checkDay, GlobalArgsSchema, summarise } from "./everef.ts";
+import {
+  behavior,
+  bestOrders,
+  checkDay,
+  GlobalArgsSchema,
+  summarise,
+} from "./everef.ts";
 
 const globalArgs = GlobalArgsSchema.parse({
   userAgent: "everef-test/1.0 (+https://example.org/test)",
@@ -483,6 +489,30 @@ Deno.test("file fetches a listed JSON file and checks its size first", async () 
     "over maxBytes",
   );
   assertEquals(s2.seen.length, 1); // the index only
+  // An unchanged file is not downloaded again.
+  const s3 = site({
+    incursions: [{
+      name: "incursions-latest.json",
+      body: '[{"state":"established"}]',
+    }],
+  });
+  const again = await run(
+    "file",
+    {
+      path: "incursions/incursions-latest.json",
+      maxBytes: 4_000_000,
+    },
+    s3,
+    {
+      "file-incursions-incursions-latest.json":
+        w["file-incursions-incursions-latest.json"],
+    },
+  );
+  assertEquals(
+    again.w["file-incursions-incursions-latest.json"].source,
+    "stored",
+  );
+  assertEquals(s3.seen, [`${BASE}/incursions/index.json`]);
   await assertRejects(
     () => run("file", { path: "incursions/other.json", maxBytes: 100 }, s),
     Error,
@@ -637,6 +667,55 @@ Deno.test("systemActivity without systemIds stores totals only", async () => {
   assertEquals(h.rows, []);
 });
 
+Deno.test("systemActivity reuse recomputes missing hours for the time of the run", async () => {
+  const args = { day: "2026-12-09", routes: ["kills"] };
+  const early = Date.parse("2026-12-09T02:10:00Z");
+  const ctx1 = createModelTestContext({ globalArgs });
+  const s1 = activitySite();
+  await M.systemActivity.execute({
+    ...args,
+    _fetch: s1.fetch,
+    _sleep: noSleep,
+    _now: () => early,
+  }, ctx1.context);
+  const first = written(ctx1)["activity-2026-12-09"];
+  const missing1 = (first.routes as Array<{ missingHours: number[] }>)[0]
+    .missingHours;
+  assertEquals(missing1, []);
+  const s2 = activitySite();
+  const { w } = await run("systemActivity", args, s2, {
+    "activity-2026-12-09": first,
+  });
+  const rec = w["activity-2026-12-09"];
+  assertEquals(rec.source, "stored");
+  assertEquals(
+    (rec.routes as Array<{ missingHours: number[] }>)[0].missingHours.length,
+    22,
+  );
+});
+
+Deno.test("systemActivity stores a route without files as empty when the other has data", async () => {
+  const s = site({
+    "system-jumps/history/2026/2026-12-09": [{
+      name: "system-jumps-2026-12-09_00-44-05.json.bz2",
+      body: fixture("system-jumps-2026-12-09_00-44-05.json.bz2"),
+      fileTime: "2026-12-09T00:44:05Z",
+    }],
+  });
+  const { w } = await run("systemActivity", {
+    day: "2026-12-09",
+    routes: ["kills", "jumps"],
+  }, s);
+  const routes = w["activity-2026-12-09"].routes as Array<
+    { route: string; files: number; missingHours: number[] }
+  >;
+  assertEquals(routes.map((r) => [r.route, r.files]), [["jumps", 1], [
+    "kills",
+    0,
+  ]]);
+  assertEquals(routes[1].missingHours.length, 24);
+});
+
 Deno.test("systemActivity for a day without files fails clearly", async () => {
   await assertRejects(
     () =>
@@ -734,8 +813,8 @@ Deno.test("marketOrders orders mode and side filter", async () => {
   const orders = w["market-orders-latest"].orders as Array<
     Record<string, unknown>
   >;
-  assertEquals(orders.map((o) => o.order_id), [5, 4]);
-  assertEquals(orders[1].range, "station");
+  assertEquals(orders.map((o) => o.order_id), [4, 5]); // best bid first
+  assertEquals(orders[0].range, "station");
   assertEquals(w["market-orders-latest"].summary, []);
 });
 
@@ -745,7 +824,7 @@ Deno.test("marketOrders at a time skips a truncated snapshot for the next one", 
     at: "2026-12-10T12:00:00Z",
     typeIds: [44992],
   }, ordersSite());
-  const rec = w["market-orders-20261210-1200"];
+  const rec = w["market-orders-20261210-120000"];
   assertEquals(
     (rec.file as { name: string }).name,
     "market-orders-2026-12-10_12-45-06.v3.csv.bz2",
@@ -774,6 +853,104 @@ Deno.test("marketOrders needs a type, location or system filter", async () => {
     "2021-06-19",
   );
   assertEquals(s.seen.length, 0);
+});
+
+Deno.test("marketOrders orders mode keeps the best prices when truncated", async () => {
+  const { w } = await run("marketOrders", {
+    ...ordersDefaults,
+    typeIds: [44992],
+    systemIds: [30000142],
+    mode: "orders",
+    maxRows: 2,
+  }, ordersSite());
+  const rec = w["market-orders-latest"];
+  // The best sell (lowest) and the best buy (highest), not the first two rows.
+  assertEquals(
+    (rec.orders as Array<{ order_id: number }>).map((o) => o.order_id),
+    [1, 4],
+  );
+  assertEquals(rec.truncated, true);
+});
+
+Deno.test("bestOrders takes ranks in turn across types and sides", () => {
+  const o = (
+    order_id: number,
+    type_id: number,
+    buy: boolean,
+    price: number,
+  ) => ({
+    order_id,
+    location_id: 1,
+    system_id: null,
+    region_id: null,
+    type_id,
+    is_buy_order: buy,
+    price,
+    volume_remain: 1,
+    volume_total: 1,
+    min_volume: null,
+    range: "",
+    duration: null,
+    issued: "",
+  });
+  const all = [
+    o(1, 34, false, 5),
+    o(2, 34, false, 4),
+    o(3, 34, false, 6),
+    o(4, 34, true, 3),
+    o(5, 34, true, 2),
+    o(6, 35, false, 9),
+  ];
+  assertEquals(bestOrders(all, 3).map((x) => x.order_id), [2, 4, 6]);
+  assertEquals(bestOrders(all, 4).map((x) => x.order_id), [2, 1, 4, 6]);
+  assertEquals(bestOrders(all, 10).map((x) => x.order_id), [2, 1, 3, 4, 5, 6]);
+});
+
+Deno.test("marketOrders: a failed download fails the run instead of using another snapshot", async () => {
+  const s = ordersSite();
+  const failing = (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("12-15-06.v3.csv.bz2")) {
+      return Promise.reject(new TypeError("connection reset"));
+    }
+    return s.fetch(input, init);
+  };
+  await assertRejects(
+    () =>
+      run("marketOrders", {
+        ...ordersDefaults,
+        at: "2026-12-10T12:00:00Z",
+        typeIds: [44992],
+      }, { fetch: failing as typeof fetch, seen: s.seen }),
+    Error,
+    "connection reset",
+  );
+});
+
+Deno.test("marketOrders reuses a stored snapshot result while the candidates are unchanged", async () => {
+  const args = {
+    ...ordersDefaults,
+    at: "2026-12-10T12:00:00Z",
+    typeIds: [44992],
+  };
+  const first = await run("marketOrders", args, ordersSite());
+  const name = "market-orders-20261210-120000";
+  const s = ordersSite();
+  const second = await run("marketOrders", args, s, { [name]: first.w[name] });
+  assertEquals(second.w[name].source, "stored");
+  assertEquals(s.seen, [
+    `${BASE}/market-orders/history/2026/2026-12-10/index.json`,
+  ]);
+});
+
+Deno.test("marketOrders rejects impossible times", async () => {
+  for (const at of ["2026-02-30T10:00:00Z", "2026-12-10T24:00:00Z"]) {
+    await assertRejects(
+      () =>
+        run("marketOrders", { ...ordersDefaults, at, typeIds: [34] }, site({})),
+      Error,
+      "invalid time",
+    );
+  }
 });
 
 Deno.test("summarise: p5 over the best 5% of volume within the band", () => {

@@ -397,10 +397,32 @@ export class EverefClient {
       ? AbortSignal.any([this.#signal, timeout.signal])
       : timeout.signal;
     try {
-      const resp = await this.#fetch(url, {
-        headers: { "User-Agent": this.#userAgent },
-        signal,
-      });
+      // Redirects are followed by hand, and only within the base URL's
+      // origin, so neither requests nor the User-Agent leave EVE Ref.
+      const origin = new URL(this.baseUrl).origin;
+      let target = url;
+      let resp: Response;
+      for (let hop = 0;; hop++) {
+        resp = await this.#fetch(target, {
+          headers: { "User-Agent": this.#userAgent },
+          redirect: "manual",
+          signal,
+        });
+        if (![301, 302, 303, 307, 308].includes(resp.status)) break;
+        await resp.body?.cancel().catch(() => {});
+        const location = resp.headers.get("Location");
+        const next = location ? new URL(location, target) : null;
+        if (!next || next.origin !== origin || hop >= 3) {
+          throw new EverefError(
+            `GET ${url}: HTTP ${resp.status} redirect to ${
+              location ?? "nowhere"
+            } is not followed (only up to 3 redirects within ${origin})`,
+            resp.status,
+            url,
+          );
+        }
+        target = next.href;
+      }
       const limit = resp.status === 200 ? this.#maxBytes : 64 * 1024;
       const declared = Number(resp.headers.get("Content-Length") ?? "NaN");
       if (

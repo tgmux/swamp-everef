@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
+import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1.0.19";
 import {
   bunzip2,
   bunzip2Chunks,
@@ -84,7 +84,30 @@ Deno.test("parseCsv handles quotes, doubled quotes, newlines and empty fields", 
   const rows = [...parseCsv('a,"b, c","say ""hi""\nthere",\r\n"",x\n')];
   assertEquals(rows, [["a", "b, c", 'say "hi"\nthere', ""], ["", "x"]]);
   assertThrows(() => [...parseCsv('"open')], Error, "unterminated");
-  assertThrows(() => [...parseCsv('"a"b,c')], Error, "unexpected");
+  // As in Python's csv module: a quote inside an unquoted field is literal,
+  // and text after a closing quote joins the field.
+  assertEquals([...parseCsv('5"x,1\n"a"b,c\n')], [['5"x', "1"], ["ab", "c"]]);
+});
+
+Deno.test("CsvStream: a stray quote does not swallow the rest of the file", () => {
+  const rows: string[][] = [];
+  const s = new CsvStream((r) => rows.push(r));
+  s.push(new TextEncoder().encode('a,b\n5"x,1\n2,"q"\n3,4\n'));
+  s.end();
+  assertEquals(rows, [["a", "b"], ['5"x', "1"], ["2", "q"], ["3", "4"]]);
+});
+
+Deno.test("CsvStream: a long multi-line field is joined in linear time", () => {
+  const rows: string[][] = [];
+  const s = new CsvStream((r) => rows.push(r));
+  const lines = 300_000;
+  const text = `1,"${"x\n".repeat(lines)}"\n2,y\n`;
+  const t = performance.now();
+  s.push(new TextEncoder().encode(text));
+  s.end();
+  assert(performance.now() - t < 2000, "took too long");
+  assertEquals(rows.length, 2);
+  assertEquals(rows[0][1].length, lines * 2);
 });
 
 Deno.test("CsvStream joins lines split across chunks and quoted newlines", () => {
