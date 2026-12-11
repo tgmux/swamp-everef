@@ -170,7 +170,8 @@ export function* untar(archive: Uint8Array): Generator<TarMember> {
 
 /**
  * Parse CSV text into rows (RFC 4180). Quoted fields may hold commas, doubled
- * quotes and newlines; `\r\n` line ends are accepted. Like Python's csv
+ * quotes and newlines. Records end at `\n` or `\r\n`; a lone `\r` is part of
+ * the field. Like Python's csv
  * module, a quote only opens a quoted field at the start of a field: inside
  * an unquoted field it is a literal character, and text after a closing quote
  * is appended to the field.
@@ -179,11 +180,11 @@ export function* parseCsv(text: string): Generator<string[]> {
   let row: string[] = [];
   let i = 0;
   const n = text.length;
+  const lineEnd = (j: number) =>
+    text[j] === "\n" || (text[j] === "\r" && text[j + 1] === "\n");
   const unquoted = (from: number): number => {
     let j = from;
-    while (j < n && text[j] !== "," && text[j] !== "\n" && text[j] !== "\r") {
-      j++;
-    }
+    while (j < n && text[j] !== "," && !lineEnd(j)) j++;
     return j;
   };
   while (i < n) {
@@ -284,21 +285,24 @@ export class CsvStream {
   end(): void {
     const tail = this.#rest + this.#decoder.decode();
     this.#rest = "";
-    if (tail !== "") this.#line(tail);
+    if (tail !== "") this.#line(tail, false);
     if (this.#pending.length > 0) {
       throw new Error("CSV: unterminated quoted field at end of file");
     }
   }
 
-  #line(raw: string): void {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+  /** One line; `ended` when a `\n` followed it (then a final `\r` is its CRLF). */
+  #line(raw: string, ended = true): void {
+    const line = ended && raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     if (this.#pending.length > 0) {
-      this.#pending.push(line);
-      this.#pendingLength += line.length + 1;
+      // Kept raw: a "\r\n" inside a quoted field is part of its value.
+      this.#pending.push(raw);
+      this.#pendingLength += raw.length + 1;
       if (this.#pendingLength > MAX_RECORD) {
         throw new Error("CSV: quoted field longer than 1 MB");
       }
       if (scanLine(line, "quoted") === "quoted") return;
+      this.#pending[this.#pending.length - 1] = line;
       const record = this.#pending.join("\n");
       this.#pending = [];
       this.#pendingLength = 0;
@@ -312,8 +316,8 @@ export class CsvStream {
       return;
     }
     if (scanLine(line, "field-start") === "quoted") {
-      this.#pending = [line];
-      this.#pendingLength = line.length;
+      this.#pending = [raw];
+      this.#pendingLength = raw.length;
     } else {
       this.#emitQuoted(line);
     }

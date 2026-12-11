@@ -18,3 +18,6 @@
 - **Contract item-type matching** looks at every item (offered or wanted); an
   option for offered-only (`is_included`) would help "who is selling X".
 - If EVE Ref documents a rate limit, put it in the defaults and the README.
+- **`publicContracts` with `typeIds`** parses `contract_items.csv` twice (once
+  to select contracts, once to attach items to the kept ones). One pass would
+  save ~0.3 s and some memory.

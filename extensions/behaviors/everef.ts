@@ -84,6 +84,12 @@ const MIN_SNAPSHOT_ORDERS = 100_000; // fewer: an empty or truncated snapshot
 const MAX_SNAPSHOT_TRIES = 4;
 const THE_FORGE = 10000002;
 /**
+ * Part of every reuse key: bump it when a change alters what a method stores
+ * for the same files and query, so results stored by older code are not
+ * reused.
+ */
+const RESULT_VERSION = 2;
+/**
  * Most JSON one result's rows may take. swamp stops returning a run's
  * resources inline past 16 MiB; rows past this budget are dropped and the
  * result is marked truncated.
@@ -434,9 +440,9 @@ const HoldRecord = z.object({
 const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const Ids = (max: number) =>
   z.array(z.number().int().positive()).max(max).optional();
-const Label = z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional()
+const Label = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).optional()
   .describe(
-    "Appended to the data name, so several queries on the same file keep separate results",
+    "Appended to the data name, so several queries on the same file keep separate results; starts with a letter, so it can't be mistaken for a date",
   );
 const At = z.union([
   z.literal("latest"),
@@ -710,9 +716,10 @@ function fileRef(
 
 /** Key that changes whenever one of the files changes. */
 function sourceKeyOf(files: FileRefT[]): string {
-  return files.map((f) =>
-    `${f.path}|${f.etag ?? ""}|${f.size}|${f.lastModified ?? ""}`
-  ).join(";");
+  return `r${RESULT_VERSION};` +
+    files.map((f) =>
+      `${f.path}|${f.etag ?? ""}|${f.size}|${f.lastModified ?? ""}`
+    ).join(";");
 }
 
 /** A data-name-safe form of a path. */
@@ -806,14 +813,19 @@ function timeKey(t: number): string {
  * How many leading `items` fit in {@link RECORD_BUDGET} as JSON; logs when
  * some don't.
  */
-function fitBudget<T>(context: MethodContext, items: T[], what: string): T[] {
+export function fitBudget<T>(
+  context: Pick<MethodContext, "logger">,
+  items: T[],
+  what: string,
+  budget = RECORD_BUDGET,
+): T[] {
   let size = 0;
   for (let i = 0; i < items.length; i++) {
     size += JSON.stringify(items[i]).length + 1;
-    if (size > RECORD_BUDGET) {
+    if (size > budget) {
       context.logger.warning(
         "only {kept} of {total} {what} fit in one result ({budget} bytes of JSON); the rest are dropped and the result is marked truncated",
-        { kept: i, total: items.length, what, budget: RECORD_BUDGET },
+        { kept: i, total: items.length, what, budget },
       );
       return items.slice(0, i);
     }
@@ -943,6 +955,19 @@ async function withClient<T extends MethodResult>(
           404,
           ref.url,
         );
+      }
+      // The index and the file are cached separately (Cloudflare): a body of
+      // another size is another generation of the file, and storing it under
+      // this entry's etag would keep a stale result. Compressed files are
+      // served as they are, so their size must match exactly.
+      if (!ref.name.endsWith(".json") && ref.size > 0) {
+        if (resp.body.length !== ref.size) {
+          throw new EverefError(
+            `${ref.url}: got ${resp.body.length} bytes, but its index lists ${ref.size}; the file is probably being replaced, try again in a few minutes`,
+            200,
+            ref.url,
+          );
+        }
       }
       return resp.body;
     },
@@ -1161,6 +1186,9 @@ async function totalsMethod(
   dataset: "killmails" | "market-history",
   args: z.infer<typeof TotalsArgs>,
 ): Promise<MethodResult> {
+  for (const d of [args.from, args.to]) {
+    if (d) checkDay(d, "2003-05-06", run.now(), `${dataset} totals`);
+  }
   if (args.from && args.to && args.from > args.to) {
     throw new Error(`from ${args.from} is after to ${args.to}`);
   }
@@ -1317,15 +1345,18 @@ async function killmailsMethod(
       if (!v && !a) continue;
     }
     matched++;
-    if (kills.length < args.maxKills) {
-      const { http_last_modified: _drop, ...rest } = k as KillmailT & {
-        http_last_modified?: unknown;
-      };
-      kills.push(rest as KillmailT);
-    }
+    const { http_last_modified: _drop, ...rest } = k as KillmailT & {
+      http_last_modified?: unknown;
+    };
+    kills.push(rest as KillmailT);
   }
+  // Archive order is by file name, not by id: sort first, keep the lowest ids.
   kills.sort((a, b) => a.killmail_id - b.killmail_id);
-  const keptKills = fitBudget(run.context, kills, "kills");
+  const keptKills = fitBudget(
+    run.context,
+    kills.slice(0, args.maxKills),
+    "kills",
+  );
   run.context.logger.info(
     "{day}: {matched} of {ofDay} kills match; {count} stored",
     { day, matched, ofDay, count: keptKills.length },
@@ -1966,14 +1997,26 @@ async function marketOrdersMethod(
       (await snapshotCandidates(run, "market-orders", ".v3.csv.bz2", at))
         .slice(0, MAX_SNAPSHOT_TRIES);
   }
-  const candidatesKey = sourceKeyOf(candidates);
-  const stored = await reusable(
+  // The key covers the candidates up to the one used: later snapshots that
+  // appear the same day don't change the answer.
+  const prefixKey = (n: number) => sourceKeyOf(candidates.slice(0, n + 1));
+  let storedKey: string | null = null;
+  if (run.context.readResource) {
+    const prev = MarketOrdersRecord.safeParse(
+      await run.context.readResource(instance),
+    );
+    const i = prev.success
+      ? candidates.findIndex((c) => c.path === prev.data.file.path)
+      : -1;
+    if (i >= 0) storedKey = prefixKey(i);
+  }
+  const stored = storedKey === null ? null : await reusable(
     run.context,
     instance,
     MarketOrdersRecord,
     query,
     "candidatesKey",
-    candidatesKey,
+    storedKey,
   );
   if (stored) return writeStored(run.context, "marketOrders", instance, stored);
 
@@ -1982,7 +2025,7 @@ async function marketOrdersMethod(
   const systemSet = idSet(query.systemIds);
   const regions = idSet(query.regionIds);
   const rejected: z.infer<typeof Rejected>[] = [];
-  for (const ref of candidates) {
+  for (const [index, ref] of candidates.entries()) {
     const groups = new Map<string, Group>();
     const orders: z.infer<typeof Order>[] = [];
     let total = 0, matched = 0;
@@ -2129,7 +2172,7 @@ async function marketOrdersMethod(
       file: ref,
       snapshotTime: t > 0 ? new Date(t).toISOString() : ref.lastModified,
       rejected,
-      candidatesKey,
+      candidatesKey: prefixKey(index),
       fetchedAt: new Date(run.now()).toISOString(),
       source: "everef",
       ordersInSnapshot: total,

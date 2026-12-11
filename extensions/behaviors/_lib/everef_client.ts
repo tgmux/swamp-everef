@@ -34,6 +34,12 @@ export const MIN_RATE_HOLD_MS = 60_000;
 /** Pause after HTTP 403 (a refusal, likely a firewall block). */
 export const FORBIDDEN_HOLD_MS = 3_600_000;
 
+/**
+ * Longest pause a response can set (24 h): a huge or bogus `Retry-After`
+ * must not stop every everef behavior for years.
+ */
+export const MAX_HOLD_MS = 86_400_000;
+
 /** Severity levels the client logs at. */
 export type EverefLogLevel = "debug" | "info" | "warning";
 
@@ -103,7 +109,11 @@ export class EverefError extends Error {
   }
 }
 
-/** Requests are paused and the caller will not wait that long. Nothing was sent. */
+/**
+ * Requests are paused and the caller will not wait that long: after a refusal
+ * (403/420/429, or a 5xx asking for a long wait), or because of a hold
+ * recorded earlier.
+ */
 export class EverefHoldError extends Error {
   /** The pause, to record so later runs honour it. */
   readonly hold: Hold;
@@ -113,7 +123,7 @@ export class EverefHoldError extends Error {
     super(
       `EVE Ref requests paused until ${
         new Date(hold.until).toISOString()
-      } (${hold.reason}); request not sent`,
+      } (${hold.reason}); no requests are sent until then`,
     );
     this.name = "EverefHoldError";
     this.hold = hold;
@@ -150,10 +160,11 @@ export function retryAfterSeconds(
   const raw = headers.get("Retry-After");
   if (raw === null || raw.trim() === "") return null;
   const n = Number(raw);
-  if (Number.isFinite(n)) return n >= 0 ? Math.trunc(n) : null;
+  const max = MAX_HOLD_MS / 1000;
+  if (Number.isFinite(n)) return n >= 0 ? Math.min(Math.trunc(n), max) : null;
   const t = Date.parse(raw);
   if (Number.isNaN(t)) return null;
-  return Math.max(0, Math.ceil((t - now) / 1000));
+  return Math.min(max, Math.max(0, Math.ceil((t - now) / 1000)));
 }
 
 /**
@@ -224,7 +235,8 @@ export class EverefClient {
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.#sleep = options.sleep ?? defaultSleep;
     this.#now = options.now ?? Date.now;
-    this.#hold = options.hold ?? null;
+    this.#hold = null;
+    this.adoptHold(options.hold ?? null);
     // An earlier run may have sent a request just now: space the first one too.
     this.#lastRequestAt = this.#now();
   }
@@ -237,8 +249,9 @@ export class EverefClient {
   /** Take on a pause recorded elsewhere if it ends later than the current one. */
   adoptHold(other: Hold | null): void {
     if (!other) return;
-    if (!this.#hold || other.until > this.#hold.until) {
-      this.#hold = { ...other };
+    const until = Math.min(other.until, this.#now() + MAX_HOLD_MS);
+    if (!this.#hold || until > this.#hold.until) {
+      this.#hold = { until, reason: other.reason };
     }
   }
 
@@ -410,6 +423,8 @@ export class EverefClient {
         });
         if (![301, 302, 303, 307, 308].includes(resp.status)) break;
         await resp.body?.cancel().catch(() => {});
+        // Each hop is a request: spaced and counted like any other.
+        this.#lastRequestAt = this.#now();
         const location = resp.headers.get("Location");
         const next = location ? new URL(location, target) : null;
         if (!next || next.origin !== origin || hop >= 3) {
@@ -422,6 +437,9 @@ export class EverefClient {
           );
         }
         target = next.href;
+        await this.#waitTurn();
+        this.#requests++;
+        this.#lastRequestAt = this.#now();
       }
       const limit = resp.status === 200 ? this.#maxBytes : 64 * 1024;
       const declared = Number(resp.headers.get("Content-Length") ?? "NaN");
@@ -497,6 +515,7 @@ export class EverefClient {
 
   /** Start or extend a pause; never shortens one. */
   #pause(until: number, reason: string): void {
+    until = Math.min(until, this.#now() + MAX_HOLD_MS);
     if (this.#hold && this.#hold.until >= until) return;
     this.#hold = { until, reason };
   }

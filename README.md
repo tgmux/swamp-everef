@@ -81,7 +81,8 @@ rewritten: ${{ data.latest("everef", "changes-killmails-2026").attributes.change
 
 The methods that filter also take `label`, which is appended to the data name
 (`killmails-2026-12-09-mylabel`), so different queries on the same file keep
-separate results.
+separate results. A label starts with a lowercase letter (then letters, digits
+and `-`, up to 32), so it can't be mistaken for a date in the name.
 
 - **`killmails`** needs at least one filter: `killmailIds`, `systemIds`,
   `characterIds`, `corporationIds`, `allianceIds`, `factionIds`,
@@ -92,7 +93,8 @@ separate results.
   with `killmail_hash`. Only kills whose `killmail_time` falls on that UTC day
   are kept, once each, sorted by id; EVE Ref's archives can also hold other
   days' kills, and those are counted in `otherDayMembers`. `maxKills` defaults
-  to 500 (at most 5000); `truncated` is true when more matched. With
+  to 500 (at most 5000); when more matched, the lowest ids are kept and
+  `truncated` is true. With
   `killmailIds`, other kills are not parsed, so `killsOfDay` counts only those
   parsed. EVE Ref publishes a day some hours after it ends, and rewrites
   recent days when late kills arrive.
@@ -111,8 +113,9 @@ separate results.
   `wavg_price` counts every order. `mode=orders` gives the orders, sorted by
   type, side and best price first (lowest sell, highest buy). `maxRows`
   (default 5000, at most 50,000) caps the rows of either mode; in `orders`
-  mode a cut keeps the best-priced orders of every type and side, taking
-  ranks in turn across them. `at` is `latest` or a UTC time from 2021-06-19:
+  mode a cut keeps the best-priced orders of each type and side, taking ranks
+  in turn across them (the best of every group, then the second best, ...);
+  with fewer rows than groups, the lowest type ids come first. `at` is `latest` or a UTC time from 2021-06-19:
   the first snapshot at or after it that day, else the closest before. A
   snapshot that is corrupt, malformed or has fewer than 100,000 orders is
   treated as empty or truncated (EVE Ref publishes some) and the next
@@ -155,19 +158,29 @@ separate results.
 
 - **Big files are filtered, not stored.** Files are decoded in memory (bzip2
   by a TypeScript port of seek-bzip's decoder, tar by a small reader), and
-  only what matches is stored. Each download is capped by `maxDownloadMB` (default 64,
-  as sent) and each decoded file by `maxDecodedMB` (default 512). An
-  order-book snapshot is decoded and parsed as a stream: such a run peaked at
-  ~320 MB of memory. Killmail and contract archives are decoded whole
-  (40–60 MB) before reading.
+  only what matches is stored. Each download is capped by `maxDownloadMB`
+  (default 64, as received: compressed files arrive as they are, JSON that
+  the server compresses for transfer is counted decoded) and each decoded
+  file by `maxDecodedMB` (default 512). An order-book snapshot is decoded and
+  parsed as a stream; killmail and contract archives are decoded whole
+  (40–60 MB) before reading. Peak memory measured on real files: `killmails`
+  ~165 MB, `marketOrders` summary ~250 MB (orders mode with 50,000 rows ~510
+  MB), `publicContracts` ~480 MB.
+- **Downloads are checked against their index entry.** A compressed file
+  whose size differs from the size `index.json` lists fails the run (EVE Ref
+  is behind a cache, and the index and the file can briefly come from
+  different generations), so a stale file is never stored as the new one.
 - **Results fit in one record.** swamp stops returning a run's data inline
   past 16 MiB, so the kept rows of a result are limited to about 12 MB of
   JSON; past that the rest are dropped, `truncated` is set and a warning is
   logged. This matters mainly for `killmails` with a large `maxKills`.
 - **Unchanged files are not downloaded again.** Each result records its source
-  files' etag, size and modification time from `index.json`. If they are
-  unchanged and the query is the same, the stored result is written again
-  with `source: stored`, at the cost of one index request.
+  files' etag, size and modification time from `index.json`, and a result
+  format version. If they are unchanged and the query is the same, the stored
+  result is written again with `source: stored`, at the cost of the index
+  requests (one per directory read). For a snapshot chosen by `at`, only the
+  candidates up to the one used count, so a later snapshot appearing that day
+  doesn't force a new download.
 - **Politeness.** Every request carries your User-Agent. Requests of one run
   are at least `minIntervalMs` apart (default 200 ms = 5/s, floor 100 ms), the
   first one included. Only plain paths under the base URL are requested, and
@@ -177,7 +190,11 @@ separate results.
   (`Retry-After` if longer), and 403 for an hour. A pause up to
   `maxWaitSeconds` (default 60) is waited out; a longer one fails the run and
   is stored as `everef-hold`, which every `everef` behavior in the repository
-  honours before sending anything. If other behaviors' holds can't be read, the
+  honours before sending anything. A 5xx whose `Retry-After` is longer than
+  `maxWaitSeconds` is recorded the same way. No pause lasts more than 24 h,
+  whatever `Retry-After` says. To lift one early (for example after asking
+  EVE Ref), delete it: `swamp data delete <behavior> everef-hold`, for each
+  behavior that recorded one. If other behaviors' holds can't be read, the
   run fails rather than risk ignoring one.
 - Each request, download included, times out after `requestTimeoutSeconds`
   (default 120). 5xx responses and network errors are retried twice with

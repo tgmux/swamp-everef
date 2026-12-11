@@ -74,7 +74,7 @@ the unfiltered result would be too large, and every list has a row cap.
 |---|---|---|---|
 | `index` | `{path}/index.json` | `path` | `index-<path>`: files and subdirectories |
 | `changes` | `{path}/index.json`, compared with the copy `changes` stored last time | `path`, `match` (file-name regex) | `changes-<path>`: new, changed and removed files (by etag, size, last_modified), plus the baseline for next time |
-| `killmailTotals` | `killmails/totals.json` | `from`, `to` | `killmail-totals` |
+| `killmailTotals` | `killmails/totals.json` | `from`, `to` | `killmails-totals` |
 | `killmails` | the day's killmail archive | `day`; at least one of `killmailIds`, `systemIds`, `allianceIds`, `corporationIds`, `characterIds`, `shipTypeIds`; `side` (victim, attacker, any); `maxKills` | `killmails-<date>`: matching ESI killmails with their hashes, only kills whose `killmail_time` is that UTC day, de-duplicated |
 | `marketHistoryTotals` | `market-history/totals.json` | `from`, `to` | `market-history-totals` |
 | `marketHistory` | the day files for `from`..`to` (at most 31 days) | `typeIds` (required, ≤ 100), `regionIds` (default The Forge) | `market-history-<from>-<to>`-style instance: rows per day, region, type |

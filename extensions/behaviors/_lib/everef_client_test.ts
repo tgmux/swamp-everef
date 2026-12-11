@@ -10,6 +10,7 @@ import {
   EverefError,
   EverefHoldError,
   FORBIDDEN_HOLD_MS,
+  MAX_HOLD_MS,
   MIN_RATE_HOLD_MS,
   retryAfterSeconds,
 } from "./everef_client.ts";
@@ -325,4 +326,34 @@ Deno.test("redirects are followed only within the base URL's origin", async () =
     "up to 3 redirects",
   );
   assertEquals(loop.seen.length, 4);
+});
+
+Deno.test("redirect hops are spaced and counted like other requests", async () => {
+  const c = clock();
+  const s = script(
+    () => new Response(null, { status: 302, headers: { Location: "/b" } }),
+    () => new Response(null, { status: 302, headers: { Location: "/c" } }),
+    ok("{}"),
+  );
+  const cl = client(s.fetch, c, { minIntervalMs: 1000 });
+  await cl.get("a");
+  assertEquals(cl.requestCount, 3);
+  // The first request waits for the constructor's spacing, then each hop.
+  assertEquals(c.sleeps, [1000, 1000, 1000]);
+});
+
+Deno.test("a huge Retry-After is capped at a day", async () => {
+  for (const ra of ["315360000", "1e13"]) {
+    const c = clock();
+    const s = script(status(429, { "Retry-After": ra }));
+    const cl = client(s.fetch, c);
+    await assertRejects(() => cl.get("x"), EverefHoldError);
+    assertEquals(cl.hold!.until - c.now(), MAX_HOLD_MS);
+  }
+  // A stored hold from older code is capped too.
+  const c = clock();
+  const cl = client(script().fetch, c, {
+    hold: { until: c.now() + 10 * 365 * 86_400_000, reason: "old" },
+  });
+  assertEquals(cl.hold!.until - c.now(), MAX_HOLD_MS);
 });

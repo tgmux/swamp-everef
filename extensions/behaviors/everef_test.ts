@@ -4,6 +4,7 @@ import {
   behavior,
   bestOrders,
   checkDay,
+  fitBudget,
   GlobalArgsSchema,
   summarise,
 } from "./everef.ts";
@@ -327,6 +328,62 @@ Deno.test("killmails by id, with maxKills and a label", async () => {
   assertEquals(rec.matched, 2); // 999 is from the day before
   assertEquals(rec.count, 1);
   assertEquals(rec.truncated, true);
+  // The archive lists 1004 first; the lowest id is kept.
+  assertEquals(
+    (rec.kills as Array<{ killmail_id: number }>).map((k) => k.killmail_id),
+    [1001],
+  );
+});
+
+Deno.test("labels must start with a letter, so they can't pass for a date", () => {
+  const args = behavior.methods.marketHistory.arguments;
+  const base = { from: "2026-12-08", typeIds: [34] };
+  assertEquals(args.safeParse({ ...base, label: "2026-12-09" }).success, false);
+  assertEquals(args.safeParse({ ...base, label: "jita-2" }).success, true);
+});
+
+Deno.test("a download whose size differs from its index entry fails", async () => {
+  const body = fixture("killmails-2026-12-09.tar.bz2");
+  const s = killmailsSite();
+  const short = (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).endsWith(".tar.bz2")
+      ? Promise.resolve(new Response(body.slice(0, body.length - 10)))
+      : s.fetch(input, init);
+  await assertRejects(
+    () =>
+      run("killmails", { ...kmDefaults, day: "2026-12-09", systemIds: [1] }, {
+        fetch: short as typeof fetch,
+        seen: s.seen,
+      }),
+    Error,
+    "its index lists",
+  );
+});
+
+Deno.test("fitBudget keeps the leading items that fit", () => {
+  const warnings: unknown[] = [];
+  const ctx = {
+    logger: { warning: (...a: unknown[]) => warnings.push(a) },
+  } as unknown as Parameters<typeof fitBudget>[0];
+  const items = Array.from(
+    { length: 10 },
+    (_, i) => ({ i, pad: "x".repeat(8) }),
+  );
+  const kept = fitBudget(ctx, items, "rows", 100);
+  // Each item is 24 bytes of JSON plus a separator: four fit in 100.
+  assertEquals(kept.map((x) => x.i), [0, 1, 2, 3]);
+  assertEquals(warnings.length, 1);
+  assertEquals(fitBudget(ctx, items, "rows").length, 10);
+});
+
+Deno.test("totals reject impossible days before any request", async () => {
+  const s = site({});
+  await assertRejects(
+    () => run("killmailTotals", { from: "2026-02-31" }, s),
+    Error,
+    "invalid day",
+  );
+  assertEquals(s.seen.length, 0);
 });
 
 Deno.test("killmails reuses the stored result while the archive is unchanged", async () => {
@@ -940,6 +997,45 @@ Deno.test("marketOrders reuses a stored snapshot result while the candidates are
   assertEquals(s.seen, [
     `${BASE}/market-orders/history/2026/2026-12-10/index.json`,
   ]);
+});
+
+Deno.test("marketOrders reuse survives a later snapshot appearing that day", async () => {
+  const args = {
+    ...ordersDefaults,
+    at: "2026-12-10T12:00:00Z",
+    typeIds: [44992],
+  };
+  const name = "market-orders-20261210-120000";
+  const first = await run("marketOrders", args, ordersSite());
+  const withLater = site({
+    "market-orders/history/2026/2026-12-10": [
+      {
+        name: "market-orders-2026-12-10_11-45-06.v3.csv.bz2",
+        body: fixture("market-orders-2026-12-10_12-15-06.v3.csv.bz2"),
+        fileTime: "2026-12-10T11:45:06Z",
+      },
+      {
+        name: "market-orders-2026-12-10_12-15-06.v3.csv.bz2",
+        body: fixture("market-orders-2026-12-10_12-45-06.v3.csv.bz2"),
+        fileTime: "2026-12-10T12:15:06Z",
+      },
+      {
+        name: "market-orders-2026-12-10_12-45-06.v3.csv.bz2",
+        body: fixture("market-orders-2026-12-10_12-15-06.v3.csv.bz2"),
+        fileTime: "2026-12-10T12:45:06Z",
+      },
+      {
+        name: "market-orders-2026-12-10_13-15-06.v3.csv.bz2",
+        body: fixture("market-orders-2026-12-10_12-15-06.v3.csv.bz2"),
+        fileTime: "2026-12-10T13:15:06Z",
+      },
+    ],
+  });
+  const second = await run("marketOrders", args, withLater, {
+    [name]: first.w[name],
+  });
+  assertEquals(second.w[name].source, "stored");
+  assertEquals(withLater.seen.length, 1);
 });
 
 Deno.test("marketOrders rejects impossible times", async () => {

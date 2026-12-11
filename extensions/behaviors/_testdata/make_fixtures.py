@@ -63,6 +63,9 @@ kills = [
         [{"character_id": 9105, "corporation_id": 98000002, "ship_type_id": 587, "damage_done": 5, "final_blow": True, "security_status": 0}])),
 ]
 kills.append(("killmails/dup/1001.json", kills[0][1]))  # a duplicate member
+# Archives are in name order, which is not id order across a digit boundary:
+# put the highest id first, so truncation must sort before it cuts.
+kills.insert(0, kills.pop(3))
 write("killmails-2026-12-09.tar.bz2", bz2.compress(tar_bytes(kills)))
 
 # Tar variants for the tar reader: GNU long names and pax paths.

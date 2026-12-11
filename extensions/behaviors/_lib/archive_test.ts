@@ -54,10 +54,10 @@ Deno.test("untar reads ustar members in order", async () => {
   );
   const names = [...untar(archive)].map((m) => m.name);
   assertEquals(names, [
+    "killmails/1004.json",
     "killmails/1001.json",
     "killmails/1002.json",
     "killmails/1003.json",
-    "killmails/1004.json",
     "killmails/999.json",
     "killmails/dup/1001.json",
   ]);
@@ -134,4 +134,41 @@ Deno.test("columnIndex maps by name and names missing columns", () => {
   const c = columnIndex(["b", "a", "c"], ["a", "b"] as const, ["z"] as const);
   assertEquals(c, { a: 1, b: 0, z: -1 });
   assertThrows(() => columnIndex(["a"], ["a", "q"] as const), Error, "q");
+});
+
+Deno.test("CsvStream and parseCsv agree on random input", () => {
+  // A small deterministic PRNG, so a failure is reproducible.
+  let seed = 12345;
+  const rand = (n: number) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return Math.floor(seed / 65536) % n; // the high bits: low ones cycle
+  };
+  const alphabet = ["a", "b", ",", '"', "\n", "\r", "\r\n", "é"];
+  const blank = (r: string[]) => r.length === 1 && r[0] === "";
+  const run = (f: () => string[][]) => {
+    try {
+      return f().filter((r) => !blank(r)); // the stream skips blank lines
+    } catch {
+      return "error";
+    }
+  };
+  for (let k = 0; k < 20_000; k++) {
+    let text = "";
+    const len = rand(24);
+    for (let i = 0; i < len; i++) text += alphabet[rand(alphabet.length)];
+    const whole = run(() => [...parseCsv(text)]);
+    const streamed = run(() => {
+      const rows: string[][] = [];
+      const s = new CsvStream((r) => rows.push(r));
+      const bytes = new TextEncoder().encode(text);
+      for (let i = 0; i < bytes.length;) {
+        const step = 1 + rand(4);
+        s.push(bytes.subarray(i, i + step));
+        i += step;
+      }
+      s.end();
+      return rows;
+    });
+    assertEquals(streamed, whole, JSON.stringify(text));
+  }
 });
