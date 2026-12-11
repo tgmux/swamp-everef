@@ -1,0 +1,195 @@
+# @telecommuting/everef
+
+A swamp behavior for [EVE Ref](https://everef.net)'s public EVE Online datasets
+at https://data.everef.net/ (docs: https://docs.everef.net/datasets/). Each
+method stores its result as versioned swamp data, so workflows and CEL
+expressions can use it.
+
+- `index` and `changes` list a directory and report which files were added or
+  rewritten since the last run.
+- `killmails` gives one UTC day's killmails that match ids, systems or
+  participants; `killmailTotals` gives kills per day.
+- `marketHistory` gives daily market history for some types and regions;
+  `marketHistoryTotals` gives rows per day.
+- `marketOrders` reads an order-book snapshot: a per-location price summary
+  (best, p5, weighted average, volume) or the orders themselves.
+- `structures` lists player structures, from the latest list or a day's
+  snapshot.
+- `systemActivity` gives ESI's hourly per-system NPC kills, ship kills and jumps
+  for one day.
+- `publicContracts` reads a public-contracts snapshot, with items, bids and
+  mutated-item attributes.
+- `file` fetches any small JSON file, such as the latest sovereignty map, wars,
+  industry cost indices or incursions.
+
+No login is needed. EVE Ref allows downloading full datasets.
+
+## Installation
+
+```sh
+swamp extension pull @telecommuting/everef
+```
+
+## Usage
+
+Create a behavior. Give a User-Agent that names your app and has contact
+details (an email address or project URL):
+
+```sh
+swamp behavior create @telecommuting/everef everef \
+  --global-arg 'userAgent=my-app/1.0 (you@example.com; +https://example.com/my-app)'
+```
+
+Then run methods:
+
+```sh
+swamp behavior run everef killmails --input day=2026-12-09 --input 'systemIds=[30000142]'
+swamp behavior run everef killmails --input day=2026-12-09 --input side=victim \
+  --input 'allianceIds=[99003581]' --input 'shipTypeIds=[11567]'
+swamp behavior run everef marketOrders --input 'typeIds=[44992]' --input 'locationIds=[60003760]'
+swamp behavior run everef marketHistory --input from=2026-12-01 --input to=2026-12-09 --input 'typeIds=[34,35]'
+swamp behavior run everef structures --input 'regionIds=[10000002]'
+swamp behavior run everef systemActivity --input day=2026-12-09 --input 'systemIds=[30000142]'
+swamp behavior run everef publicContracts --input 'typeIds=[44992]' --input 'regionIds=[10000002]'
+swamp behavior run everef file --input path=sovereignty-map/sovereignty-map-latest.json
+swamp behavior run everef changes --input path=killmails/2026 --input 'match=^killmails-'
+```
+
+Read results with CEL, for example in a workflow step:
+
+```yaml
+kills: ${{ data.latest("everef", "killmails-2026-12-09").attributes.kills }}
+jitaPlex: ${{ data.latest("everef", "market-orders-latest").attributes.summary }}
+rewritten: ${{ data.latest("everef", "changes-killmails-2026").attributes.changed }}
+```
+
+## Methods
+
+| Method | Reads | Stored as |
+| --- | --- | --- |
+| `index` | `{path}/index.json` | `index-<path>` (slashes as `-`) |
+| `changes` | `{path}/index.json`, against the previous run's baseline | `changes-<path>` |
+| `killmailTotals` | `killmails/totals.json` | `killmails-totals` |
+| `marketHistoryTotals` | `market-history/totals.json` (from 2022-02-22) | `market-history-totals` |
+| `killmails` | `killmails/{YYYY}/killmails-{day}.tar.bz2` | `killmails-<day>` |
+| `structures` | `structures/structures-latest.v2.json`, or a day's first snapshot | `structures-<latest or day>` |
+| `file` | any JSON file listed in its directory's index | `file-<path>` |
+| `marketHistory` | `market-history/{YYYY}/market-history-{day}.csv.bz2`, up to 31 days | `market-history-<from>[-<to>]` |
+| `systemActivity` | `system-{kills,jumps}/history/{YYYY}/{day}/*.json.bz2` | `activity-<day>` |
+| `marketOrders` | `market-orders/market-orders-latest.v3.csv.bz2`, or a snapshot near `at` | `market-orders-<latest or YYYYMMDD-HHMM>` |
+| `publicContracts` | `public-contracts/public-contracts-latest.v2.tar.bz2`, or a snapshot near `at` | `contracts-<latest or YYYYMMDD-HHMM>` |
+
+The methods that filter also take `label`, which is appended to the data name
+(`killmails-2026-12-09-mylabel`), so different queries on the same file keep
+separate results.
+
+- **`killmails`** needs at least one filter: `killmailIds`, `systemIds`,
+  `characterIds`, `corporationIds`, `allianceIds`, `factionIds`,
+  `shipTypeIds`. Within one filter any id matches. Different filters must all
+  match. The character, corporation, alliance, faction and ship filters apply
+  to one participant, which must match all of them; `side` picks which
+  participants count (`victim`, `attacker` or `any`, the default). Kills come
+  with `killmail_hash`. Only kills whose `killmail_time` falls on that UTC day
+  are kept, once each, sorted by id; EVE Ref's archives can also hold other
+  days' kills, and those are counted in `otherDayMembers`. `maxKills` defaults
+  to 500 (at most 5000); `truncated` is true when more matched. With
+  `killmailIds`, other kills are not parsed, so `killsOfDay` counts only those
+  parsed. EVE Ref publishes a day some hours after it ends, and rewrites
+  recent days when late kills arrive.
+- **`marketHistory`** needs `typeIds` (up to 100). `regionIds` defaults to The
+  Forge; `[]` means every region. `maxRows` defaults to 20,000. Columns are
+  found by name, since EVE Ref's column order has changed over the years. The
+  current day's file is written early and rewritten as the day's data arrives.
+  Days without a file are listed in `missingDays`.
+- **`marketOrders`** needs `typeIds`, `locationIds` or `systemIds` (a snapshot
+  has ~1.7 million orders); `regionIds` and `side` (`both`, `sell`, `buy`)
+  narrow it further. `mode=summary` (the default) gives one row per location,
+  type and side: `orders`, `volume` (sum of `volume_remain`), `best_price`,
+  `p5_price` and `wavg_price`. `p5_price` is the volume-weighted average of the
+  best 5% of the volume, counting only orders within 10× of the best price, so
+  junk orders (for example billions of PLEX wanted at 1 ISK) don't swamp it;
+  `wavg_price` counts every order. `mode=orders` gives the orders. `at` is
+  `latest` or a UTC time from 2021-06-19: the first snapshot at or after it
+  that day, else the closest before. A snapshot with fewer than 100,000
+  orders is treated as empty or truncated (EVE Ref publishes some) and the
+  next candidate is tried, up to four; skipped ones are listed in `rejected`.
+  Snapshots are every 30 minutes. Downloading and decoding one takes a few
+  seconds (~21 MB compressed, ~225 MB decoded). PLEX orders at Jita are
+  reported in region 19000001, EVE's global PLEX market.
+- **`structures`** filters by `structureIds`, `systemIds`, `regionIds`,
+  `ownerIds` (corporations) and `typeIds`; with none, every structure is kept
+  up to `maxStructures` (default 5000). `latest` holds structures seen in the
+  last 30 days. `day` reads that day's first v2 snapshot (from 2024-03-27).
+  Structures EVE Ref can't see the details of carry only their id flags and
+  usually `region_id`, so `systemIds` skips them.
+- **`systemActivity`** reads one file per hour per route (48 requests for a
+  day). Without `systemIds` it stores hourly totals only; with them, it also
+  keeps those systems' rows (a system missing from a file had 0 that hour).
+  `missingHours` lists UTC hours with no file. `fileTime` is when EVE Ref
+  fetched the file: the counts cover roughly the hour before ESI last updated
+  them.
+- **`publicContracts`** needs a filter: `contractIds`, `regionIds`,
+  `locationIds` (start or end location), `contractTypes` (`item_exchange`,
+  `auction`, `courier`, `unknown`), `typeIds` (contracts with an item of that
+  type, offered or wanted), `issuerIds` or `issuerCorporationIds`. Each
+  contract comes with its `items` (at most `maxItemsPerContract`, default 200;
+  `itemsTruncated` says when cut), its `bids` (highest first) and, for mutated
+  items, `dynamic` (mutaplasmid, source type, creator and dogma attributes).
+  Snapshots are every 30 minutes, from 2021-06-17.
+- **`file`** reads a `.json` or `.json.bz2` file that is listed in its
+  directory's `index.json`, up to `maxBytes` (default 4 MB, at most 12 MB).
+- **`changes`** compares a directory's files (optionally those whose name
+  matches `match`, a regular expression) with the baseline it stored last time,
+  by etag, size and modification time. The first run, or a run with a
+  different `match`, lists every file as added. It is an `action`, since it
+  moves the baseline; the other methods are `read`s.
+
+## How it works
+
+- **Big files are filtered, not stored.** Files are decoded in memory (bzip2
+  by a TypeScript port of seek-bzip's decoder, tar by a small reader), and
+  only what matches is stored. Each download is capped by `maxDownloadMB` (default 64,
+  as sent) and each decoded file by `maxDecodedMB` (default 512); a run that
+  reads an order-book snapshot needs ~1 GB of memory at its peak.
+- **Unchanged files are not downloaded again.** Each result records its source
+  files' etag, size and modification time from `index.json`. If they are
+  unchanged and the query is the same, the stored result is written again
+  with `source: stored`, at the cost of one index request.
+- **Politeness.** Every request carries your User-Agent. Requests of one run
+  are at least `minIntervalMs` apart (default 200 ms = 5/s, floor 100 ms), the
+  first one included. Only plain paths under the base URL are requested.
+- **Refusals.** HTTP 420 and 429 pause requests for at least 60 s
+  (`Retry-After` if longer), and 403 for an hour. A pause up to
+  `maxWaitSeconds` (default 60) is waited out; a longer one fails the run and
+  is stored as `everef-hold`, which every `everef` behavior in the repository
+  honours before sending anything. If other behaviors' holds can't be read, the
+  run fails rather than risk ignoring one.
+- Each request, download included, times out after `requestTimeoutSeconds`
+  (default 120). 5xx responses and network errors are retried twice with
+  backoff. Days and times are checked before anything is sent.
+
+Global arguments: `userAgent` (required), `baseUrl`, `minIntervalMs` (default
+200), `maxWaitSeconds` (default 60), `requestTimeoutSeconds` (default 120),
+`maxDownloadMB` (default 64), `maxDecodedMB` (default 512).
+
+## Coverage gaps in EVE Ref's data
+
+- **Finished years:** structure snapshots and system kills and jumps keep day
+  directories for the current year only; earlier years are in yearly
+  `.tar.xz` rollups (100 MB to 1.4 GB), which this behavior does not read.
+  Killmails, market history, order-book and contract snapshots keep every day.
+- Structure coverage follows the docking access of EVE Ref's characters: it
+  dropped sharply on 2026-05-21 (from ~19,000 structures with details to
+  ~1,000), and nullsec has always been thin.
+- System kills and jumps are missing from 2019-01-10 to 2021-06-30; from about
+  June 2026 the system-kills files for 00, 06, 12 and 18 UTC are missing every
+  day.
+- Order-book snapshots are missing for 2021-06-24..07-01, 07-03, 07-05 and
+  2023-01-27..31.
+
+## License
+
+MIT; see LICENSE. The bzip2 decoder (`_lib/bzip2.ts`) is a port of
+[seek-bzip](https://github.com/cscott/seek-bzip) (MIT; its notice is kept in the
+file).
+Data comes from EVE Ref; EVE Online data belongs to CCP Games.

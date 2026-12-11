@@ -1,0 +1,29 @@
+{
+  "1035466617946": {
+    "name": "Amarr - Trade Hub",
+    "owner_id": 98000001,
+    "position": { "x": 1.0, "y": 2.0, "z": 3.0 },
+    "solar_system_id": 30002187,
+    "type_id": 35834,
+    "structure_id": 1035466617946,
+    "is_gettable_structure": true,
+    "is_public_structure": true,
+    "is_market_structure": true,
+    "first_seen": "2024-03-27T00:00:00Z",
+    "constellation_id": 20000322,
+    "region_id": 10000043
+  },
+  "1021011818054": {
+    "name": "Perimeter - Cartography",
+    "owner_id": 98000002,
+    "solar_system_id": 30000144,
+    "type_id": 35832,
+    "structure_id": 1021011818054,
+    "region_id": 10000002
+  },
+  "1099999999999": {
+    "structure_id": 1099999999999,
+    "is_gettable_structure": false,
+    "region_id": 10000002
+  }
+}

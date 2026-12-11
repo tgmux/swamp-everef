@@ -1,0 +1,15 @@
+type: '@telecommuting/everef'
+typeVersion: 2026.12.11.1
+id: 57bdbd8e-5a83-4c7f-81c7-9d8e39c65ee4
+name: everef
+version: 1
+tags: {}
+globalArguments:
+  userAgent: 'swamp-everef/2026.12.11.1 (+https://github.com/tgmux)'
+  baseUrl: 'https://data.everef.net'
+  minIntervalMs: 200
+  maxWaitSeconds: 60
+  requestTimeoutSeconds: 120
+  maxDownloadMB: 64
+  maxDecodedMB: 512
+methods: {}

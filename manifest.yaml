@@ -1,0 +1,17 @@
+manifestVersion: 1
+name: "@telecommuting/everef"
+version: "2026.12.11.1"
+license: MIT
+description: "Read EVE Ref's public EVE Online datasets (data.everef.net) into swamp data: directory listings and change detection, killmail days, market history, order-book snapshots, player structures, hourly system kills and jumps, public contracts and small JSON files. Large files are decoded in memory and filtered, so only what you ask for is stored; results are reused while the source files are unchanged."
+repository: https://github.com/tgmux/swamp-everef
+labels:
+  - eve-online
+  - everef
+  - killmails
+  - market
+  - gaming
+behaviors:
+  - everef.ts
+additionalFiles:
+  - README.md
+  - LICENSE
