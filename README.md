@@ -82,7 +82,10 @@ rewritten: ${{ data.latest("everef", "changes-killmails-2026").attributes.change
 The methods that filter also take `label`, which is appended to the data name
 (`killmails-2026-12-09-mylabel`), so different queries on the same file keep
 separate results. A label starts with a lowercase letter (then letters, digits
-and `-`, up to 32), so it can't be mistaken for a date in the name.
+and `-`, up to 32), so it can't be mistaken for a date in the name. Names
+built from a path turn `/` into `-`, so `index`, `changes` and `file` on two
+paths that differ only that way (`a-b`, `a/b`) share a name; for `changes`
+that restarts the baseline, so give one of them a `label`.
 
 - **`killmails`** needs at least one filter: `killmailIds`, `systemIds`,
   `characterIds`, `corporationIds`, `allianceIds`, `factionIds`,
@@ -99,7 +102,8 @@ and `-`, up to 32), so it can't be mistaken for a date in the name.
   parsed. EVE Ref publishes a day some hours after it ends, and rewrites
   recent days when late kills arrive.
 - **`marketHistory`** needs `typeIds` (up to 100). `regionIds` defaults to The
-  Forge; `[]` means every region. `maxRows` defaults to 20,000. Columns are
+  Forge; `[]` means every region. `maxRows` defaults to 20,000; when more
+  match, the earliest days are kept (rows in file order). Columns are
   found by name, since EVE Ref's column order has changed over the years. The
   current day's file is written early and rewritten as the day's data arrives.
   Days without a file are listed in `missingDays`.
@@ -164,18 +168,20 @@ and `-`, up to 32), so it can't be mistaken for a date in the name.
   file by `maxDecodedMB` (default 512). An order-book snapshot is decoded and
   parsed as a stream; killmail and contract archives are decoded whole
   (40–60 MB) before reading. Peak memory measured on real files: `killmails`
-  ~165 MB, `marketOrders` summary ~250 MB (orders mode with 50,000 rows ~510
-  MB), `publicContracts` ~480 MB.
-- **Downloads are checked against their index entry.** A compressed file
-  whose size differs from the size `index.json` lists fails the run (EVE Ref
-  is behind a cache, and the index and the file can briefly come from
-  different generations), so a stale file is never stored as the new one.
-- **Results fit in one record.** swamp stops returning a run's data inline
-  past 16 MiB, so the kept rows of a result are limited to about 12 MB of
-  JSON; past that the rest are dropped, `truncated` is set and a warning is
-  logged. This matters mainly for `killmails` with a large `maxKills`.
+  ~165 MB, `marketOrders` summary ~250 MB, `publicContracts` ~480 MB. In
+  `orders` mode every matching order is held until the best are picked, so
+  memory grows with the orders matched, not with `maxRows`: ~450 MB for all
+  of Jita (350,000 orders), ~600 MB for ten trade hubs; a filter matching the
+  whole book would need over 1 GB.
+- **Downloads are checked against their index entry.** EVE Ref is behind a
+  cache, and some files (`wars/wars-current.json`) are rewritten without
+  their `index.json`, so a file and its index entry can be from different
+  times. When a download's size differs from the size the index lists, the
+  file is used, but the result is marked unverified (`;unverified` at the end
+  of its `sourceKey`) and is never reused: the next run downloads again.
 - **Unchanged files are not downloaded again.** Each result records its source
-  files' etag, size and modification time from `index.json`, and a result
+  files' size and etag (a content hash; the modification time only when a
+  file has no etag) from `index.json`, and a result
   format version. If they are unchanged and the query is the same, the stored
   result is written again with `source: stored`, at the cost of the index
   requests (one per directory read). For a snapshot chosen by `at`, only the
@@ -213,9 +219,9 @@ Global arguments: `userAgent` (required), `baseUrl`, `minIntervalMs` (default
 - Structure coverage follows the docking access of EVE Ref's characters: it
   dropped sharply on 2026-05-21 (from ~19,000 structures with details to
   ~1,000), and nullsec has always been thin.
-- System kills and jumps are missing from 2019-01-10 to 2021-06-30; from about
-  June 2026 the system-kills files for 00, 06, 12 and 18 UTC are missing every
-  day.
+- System kills and jumps are missing from 2019-01-10 to 2021-06-30. From about
+  June 2026 some hourly system-kills files are missing on most days (up to
+  four a day, often among 00, 06, 12 and 18 UTC); `missingHours` shows which.
 - Order-book snapshots are missing for 2021-06-24..07-01, 07-03, 07-05 and
   2023-01-27..31.
 

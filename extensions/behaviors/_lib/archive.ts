@@ -22,7 +22,9 @@ export interface TarMember {
 export class TooLargeError extends Error {
   /** Create the error. */
   constructor(what: string, limit: number) {
-    super(`${what}: decoded size is over the ${limit}-byte limit`);
+    super(
+      `${what}: decoded size is over the ${limit}-byte limit (the global argument maxDecodedMB; for the file method, maxBytes)`,
+    );
     this.name = "TooLargeError";
   }
 }

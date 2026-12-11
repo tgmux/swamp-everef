@@ -362,6 +362,9 @@ function writeBlock(
  */
 export function decodeBzip2(data: Uint8Array, sink: ByteSink): void {
   let pos = 0;
+  // One block buffer for all streams (reused like between blocks): files of
+  // many small streams don't allocate up to 3.6 MB per stream.
+  let dbuf = new Uint32Array(0);
   do {
     if (
       data.length - pos < 4 || data[pos] !== 0x42 || data[pos + 1] !== 0x5a ||
@@ -374,7 +377,7 @@ export function decodeBzip2(data: Uint8Array, sink: ByteSink): void {
       throw new Bzip2Error("not bzip2 data (block size out of range)");
     }
     const dbufSize = 100_000 * level;
-    const dbuf = new Uint32Array(dbufSize);
+    if (dbuf.length < dbufSize) dbuf = new Uint32Array(dbufSize);
     const reader = new BitReader(data, pos + 4);
     let streamCrc = 0;
     for (;;) {

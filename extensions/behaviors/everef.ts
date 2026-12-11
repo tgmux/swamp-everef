@@ -24,6 +24,7 @@ import {
   EverefError,
   type EverefLogLevel,
   type Hold,
+  MAX_HOLD_MS,
   MIN_INTERVAL_FLOOR_MS,
 } from "./_lib/everef_client.ts";
 import {
@@ -88,7 +89,7 @@ const THE_FORGE = 10000002;
  * for the same files and query, so results stored by older code are not
  * reused.
  */
-const RESULT_VERSION = 2;
+const RESULT_VERSION = 3;
 /**
  * Most JSON one result's rows may take. swamp stops returning a run's
  * resources inline past 16 MiB; rows past this budget are dropped and the
@@ -614,6 +615,11 @@ interface Run {
   download(ref: FileRefT): Promise<Uint8Array>;
   /** Re-read holds other behaviors recorded since the run started. */
   refreshHold(): Promise<void>;
+  /**
+   * A reuse key to store: marked unverified (so it never matches again) when
+   * a download's size differed from its index entry.
+   */
+  key(k: string): string;
 }
 
 /** Parse an ISO time; 0 when absent or malformed. */
@@ -671,7 +677,12 @@ async function storedHold(
   let hold: Hold | null = null;
   for (const rec of await acrossBehaviors(context, HOLD_INSTANCE)) {
     if (typeof rec.host === "string" && rec.host !== host) continue;
-    const until = ms(rec.until);
+    // No hold lasts more than a day from when it was recorded, so one that
+    // was stored far in the future (older code, a wrong clock) still ends.
+    const recordedAt = ms(rec.recordedAt);
+    const until = recordedAt > 0
+      ? Math.min(ms(rec.until), recordedAt + MAX_HOLD_MS)
+      : ms(rec.until);
     if (until === 0) continue;
     if (!hold || until > hold.until) {
       hold = {
@@ -716,9 +727,11 @@ function fileRef(
 
 /** Key that changes whenever one of the files changes. */
 function sourceKeyOf(files: FileRefT[]): string {
+  // EVE Ref's etag is a content hash: the modification time counts only
+  // without one, so a re-upload of identical bytes is not downloaded again.
   return `r${RESULT_VERSION};` +
     files.map((f) =>
-      `${f.path}|${f.etag ?? ""}|${f.size}|${f.lastModified ?? ""}`
+      `${f.path}|${f.size}|${f.etag ?? `mtime:${f.lastModified ?? ""}`}`
     ).join(";");
 }
 
@@ -910,6 +923,7 @@ async function withClient<T extends MethodResult>(
   });
   let recordedUntil = started?.until ?? 0;
   let refreshedAt = 0;
+  const unverified: string[] = [];
   const indexes = new Map<string, { doc: IndexDocT; url: string } | null>();
   // Long runs take on holds other behaviors record meanwhile.
   const maybeRefresh = async () => {
@@ -956,20 +970,23 @@ async function withClient<T extends MethodResult>(
           ref.url,
         );
       }
-      // The index and the file are cached separately (Cloudflare): a body of
-      // another size is another generation of the file, and storing it under
-      // this entry's etag would keep a stale result. Compressed files are
-      // served as they are, so their size must match exactly.
-      if (!ref.name.endsWith(".json") && ref.size > 0) {
-        if (resp.body.length !== ref.size) {
-          throw new EverefError(
-            `${ref.url}: got ${resp.body.length} bytes, but its index lists ${ref.size}; the file is probably being replaced, try again in a few minutes`,
-            200,
-            ref.url,
-          );
-        }
+      // A body whose size differs from its index entry is from another time:
+      // the index and the file are cached separately (Cloudflare), and some
+      // files (wars-current.json) are rewritten without their index. The body
+      // is used, but the result is keyed as unverified so it is never reused
+      // under this entry. (Compressed files are served as they are, and JSON
+      // compressed for transfer is decoded by fetch, so sizes compare exactly.)
+      if (ref.size > 0 && resp.body.length !== ref.size) {
+        unverified.push(ref.path);
+        context.logger.info(
+          "{url}: got {got} bytes but its index lists {listed}: the file and its index are from different times, so this result won't be reused",
+          { url: ref.url, got: resp.body.length, listed: ref.size },
+        );
       }
       return resp.body;
+    },
+    key(k) {
+      return unverified.length > 0 ? `${k};unverified` : k;
     },
     async refreshHold() {
       const shared = await storedHold(context, host);
@@ -979,7 +996,10 @@ async function withClient<T extends MethodResult>(
   };
   const persistHold = async (): Promise<DataHandle | null> => {
     const hold = client.hold;
-    if (!hold || hold.until <= recordedUntil) return null;
+    // A pause that is already over (waited out during the run) needs no record.
+    if (!hold || hold.until <= recordedUntil || hold.until <= now()) {
+      return null;
+    }
     try {
       const handle = await context.writeResource("hold", HOLD_INSTANCE, {
         until: new Date(hold.until).toISOString(),
@@ -1365,7 +1385,7 @@ async function killmailsMethod(
     day,
     query,
     file: ref,
-    sourceKey,
+    sourceKey: run.key(sourceKey),
     fetchedAt: new Date(run.now()).toISOString(),
     source: "everef",
     archiveMembers: members,
@@ -1473,7 +1493,7 @@ async function structuresMethod(
     snapshotTime: ref.fileTime ?? ref.lastModified,
     query,
     file: ref,
-    sourceKey,
+    sourceKey: run.key(sourceKey),
     fetchedAt: new Date(run.now()).toISOString(),
     source: "everef",
     totalInFile: total,
@@ -1533,7 +1553,7 @@ async function fileMethod(
     path,
     query,
     file: ref,
-    sourceKey,
+    sourceKey: run.key(sourceKey),
     fetchedAt: new Date(run.now()).toISOString(),
     source: "everef",
     bytes: bytes.length,
@@ -1660,7 +1680,7 @@ async function marketHistoryMethod(
     query,
     files,
     missingDays: missing,
-    sourceKey,
+    sourceKey: run.key(sourceKey),
     fetchedAt: new Date(run.now()).toISOString(),
     source: "everef",
     matched,
@@ -1814,7 +1834,7 @@ async function activityMethod(
     day,
     query,
     files: all,
-    sourceKey,
+    sourceKey: run.key(sourceKey),
     fetchedAt: new Date(run.now()).toISOString(),
     source: "everef",
     routes: out,
@@ -1918,30 +1938,43 @@ function byBestPrice(a: OrderT, b: OrderT): number {
 }
 
 /**
- * Up to `max` orders, best prices first in every type and side: each group
- * is ranked by price, and ranks are taken in turn across groups, so every
- * type keeps its best orders. Returned sorted by type, side, then price.
+ * Up to `max` orders and `budget` bytes of JSON, best prices first in every
+ * type and side: each group is ranked by price, and ranks are taken in turn
+ * across groups (every group's best, then every group's second best, ...),
+ * so a cut by either limit keeps the best orders of each group. Returned
+ * sorted by type, side, then price; `budgetCut` when the byte budget cut.
  */
-export function bestOrders(orders: OrderT[], max: number): OrderT[] {
+export function bestOrders(
+  orders: OrderT[],
+  max: number,
+  budget = Infinity,
+): { kept: OrderT[]; budgetCut: boolean } {
   const group = (o: OrderT) => o.type_id * 2 + (o.is_buy_order ? 1 : 0);
-  const sorted = [...orders].sort((a, b) =>
-    group(a) - group(b) || byBestPrice(a, b) || a.order_id - b.order_id
-  );
-  if (sorted.length > max) {
-    const rank = new Map<OrderT, number>();
-    let prev = -1, r = 0;
-    for (const o of sorted) {
-      const gk = group(o);
-      r = gk === prev ? r + 1 : 0;
-      prev = gk;
-      rank.set(o, r);
-    }
-    const kept = new Set(
-      [...sorted].sort((a, b) => rank.get(a)! - rank.get(b)!).slice(0, max),
-    );
-    return sorted.filter((o) => kept.has(o));
+  const order = (a: OrderT, b: OrderT) =>
+    group(a) - group(b) || byBestPrice(a, b) || a.order_id - b.order_id;
+  const sorted = [...orders].sort(order);
+  const rank = new Map<OrderT, number>();
+  let prev = -1, r = 0;
+  for (const o of sorted) {
+    const gk = group(o);
+    r = gk === prev ? r + 1 : 0;
+    prev = gk;
+    rank.set(o, r);
   }
-  return sorted;
+  // Stable sort: within a rank, groups stay in type order.
+  const byRank = sorted.sort((a, b) => rank.get(a)! - rank.get(b)!);
+  const kept: OrderT[] = [];
+  let size = 0, budgetCut = false;
+  for (const o of byRank) {
+    if (kept.length >= max) break;
+    size += JSON.stringify(o).length + 1;
+    if (size > budget) {
+      budgetCut = true;
+      break;
+    }
+    kept.push(o);
+  }
+  return { kept: kept.sort(order), budgetCut };
 }
 
 /** `marketOrders`: one order-book snapshot, filtered and summarised. */
@@ -2151,11 +2184,14 @@ async function marketOrdersMethod(
       summary.slice(0, args.maxRows),
       "summary rows",
     );
-    const keptOrders = fitBudget(
-      run.context,
-      bestOrders(orders, args.maxRows),
-      "orders",
-    );
+    const best = bestOrders(orders, args.maxRows, RECORD_BUDGET);
+    if (best.budgetCut) {
+      run.context.logger.warning(
+        "only {kept} of {total} orders fit in one result ({budget} bytes of JSON); the best-priced of each type and side are kept and the result is marked truncated",
+        { kept: best.kept.length, total: orders.length, budget: RECORD_BUDGET },
+      );
+    }
+    const keptOrders = best.kept;
     const count = args.mode === "orders"
       ? keptOrders.length
       : keptSummary.length;
@@ -2172,7 +2208,7 @@ async function marketOrdersMethod(
       file: ref,
       snapshotTime: t > 0 ? new Date(t).toISOString() : ref.lastModified,
       rejected,
-      candidatesKey: prefixKey(index),
+      candidatesKey: run.key(prefixKey(index)),
       fetchedAt: new Date(run.now()).toISOString(),
       source: "everef",
       ordersInSnapshot: total,
@@ -2468,7 +2504,7 @@ async function contractsMethod(
       ? new Date(t).toISOString()
       : ref.lastModified,
     scrape,
-    sourceKey,
+    sourceKey: run.key(sourceKey),
     fetchedAt: new Date(run.now()).toISOString(),
     source: "everef",
     contractsInSnapshot: inSnapshot,

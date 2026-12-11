@@ -110,8 +110,8 @@ it would need the SDE. Use `systemIds`.
   (etag, size) is unchanged, so repeated runs send one index request, not a
   download.
 - **Known gaps** go in the README: structure coverage collapsed on 2026-05-21;
-  system kills are missing 2019-01-10..2021-06-30, and from about June 2026 the
-  00, 06, 12 and 18 UTC hours; order-book snapshots are missing 2021-06-24..07-01,
+  system kills are missing 2019-01-10..2021-06-30, and from about June 2026 up
+  to four hours on most days; order-book snapshots are missing 2021-06-24..07-01,
   07-03, 07-05 and 2023-01-27..31.
 
 ## Left out

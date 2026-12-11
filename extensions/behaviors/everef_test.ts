@@ -342,24 +342,6 @@ Deno.test("labels must start with a letter, so they can't pass for a date", () =
   assertEquals(args.safeParse({ ...base, label: "jita-2" }).success, true);
 });
 
-Deno.test("a download whose size differs from its index entry fails", async () => {
-  const body = fixture("killmails-2026-12-09.tar.bz2");
-  const s = killmailsSite();
-  const short = (input: RequestInfo | URL, init?: RequestInit) =>
-    String(input).endsWith(".tar.bz2")
-      ? Promise.resolve(new Response(body.slice(0, body.length - 10)))
-      : s.fetch(input, init);
-  await assertRejects(
-    () =>
-      run("killmails", { ...kmDefaults, day: "2026-12-09", systemIds: [1] }, {
-        fetch: short as typeof fetch,
-        seen: s.seen,
-      }),
-    Error,
-    "its index lists",
-  );
-});
-
 Deno.test("fitBudget keeps the leading items that fit", () => {
   const warnings: unknown[] = [];
   const ctx = {
@@ -546,6 +528,27 @@ Deno.test("file fetches a listed JSON file and checks its size first", async () 
     "over maxBytes",
   );
   assertEquals(s2.seen.length, 1); // the index only
+  // A body whose size differs from its index entry is used, but its result
+  // is keyed as unverified and so never reused.
+  const mismatched = () =>
+    site(
+      { incursions: [{ name: "incursions-latest.json", body: "[1,2,3]" }] },
+      { "incursions/incursions-latest.json": () => new Response("[1,2,3,4]") },
+    );
+  const fileArgs = {
+    path: "incursions/incursions-latest.json",
+    maxBytes: 4_000_000,
+  };
+  const m1 = await run("file", fileArgs, mismatched());
+  const rec = m1.w["file-incursions-incursions-latest.json"];
+  assertEquals(rec.data, [1, 2, 3, 4]);
+  assert((rec.sourceKey as string).endsWith(";unverified"));
+  const s5 = mismatched();
+  const m2 = await run("file", fileArgs, s5, {
+    "file-incursions-incursions-latest.json": rec,
+  });
+  assertEquals(m2.w["file-incursions-incursions-latest.json"].source, "everef");
+  assertEquals(s5.seen.length, 2);
   // An unchanged file is not downloaded again.
   const s3 = site({
     incursions: [{
@@ -633,6 +636,22 @@ Deno.test("marketHistory finds columns by name and lists missing days", async ()
       order_count: 1495,
     },
   ]);
+});
+
+Deno.test("marketHistory keeps the earliest rows when truncated", async () => {
+  const { w } = await run("marketHistory", {
+    from: "2026-12-08",
+    to: "2026-12-09",
+    typeIds: [34],
+    regionIds: [10000002],
+    maxRows: 1,
+  }, historySite());
+  const rec = w["market-history-2026-12-08-2026-12-09"];
+  assertEquals(rec.matched, 2);
+  assertEquals((rec.rows as Array<{ date: string }>).map((r) => r.date), [
+    "2026-12-08",
+  ]);
+  assertEquals(rec.truncated, true);
 });
 
 Deno.test("marketHistory with regionIds [] keeps every region, and reads old column orders", async () => {
@@ -958,9 +977,41 @@ Deno.test("bestOrders takes ranks in turn across types and sides", () => {
     o(5, 34, true, 2),
     o(6, 35, false, 9),
   ];
-  assertEquals(bestOrders(all, 3).map((x) => x.order_id), [2, 4, 6]);
-  assertEquals(bestOrders(all, 4).map((x) => x.order_id), [2, 1, 4, 6]);
-  assertEquals(bestOrders(all, 10).map((x) => x.order_id), [2, 1, 3, 4, 5, 6]);
+  assertEquals(bestOrders(all, 3).kept.map((x) => x.order_id), [2, 4, 6]);
+  assertEquals(bestOrders(all, 4).kept.map((x) => x.order_id), [2, 1, 4, 6]);
+  assertEquals(bestOrders(all, 10).kept.map((x) => x.order_id), [
+    2,
+    1,
+    3,
+    4,
+    5,
+    6,
+  ]);
+});
+
+Deno.test("bestOrders applies the byte budget in rank order too", () => {
+  const o = (order_id: number, type_id: number, price: number) => ({
+    order_id,
+    location_id: 1,
+    system_id: null,
+    region_id: null,
+    type_id,
+    is_buy_order: false,
+    price,
+    volume_remain: 1,
+    volume_total: 1,
+    min_volume: null,
+    range: "",
+    duration: null,
+    issued: "",
+  });
+  const all = [o(1, 34, 5), o(2, 34, 4), o(3, 34, 6), o(4, 35, 9), o(5, 36, 1)];
+  const one = JSON.stringify(all[0]).length + 1;
+  // Room for three orders: the best of each of the three types.
+  const r = bestOrders(all, 100, one * 3 + 2);
+  assertEquals(r.kept.map((x) => x.order_id), [2, 4, 5]);
+  assertEquals(r.budgetCut, true);
+  assertEquals(bestOrders(all, 100).budgetCut, false);
 });
 
 Deno.test("marketOrders: a failed download fails the run instead of using another snapshot", async () => {
@@ -1164,6 +1215,50 @@ Deno.test("a refusal is recorded as everef-hold, and later runs honour it", asyn
     "paused until",
   );
   assertEquals(s2.seen.length, 0);
+});
+
+Deno.test("a stored hold ends a day after it was recorded, whatever its until", async () => {
+  const hold = (recordedAgo: number) => ({
+    until: "2036-12-08T00:00:00.000Z",
+    reason: "HTTP 429 from older code",
+    host: "data.everef.net",
+    recordedAt: new Date(NOW - recordedAgo).toISOString(),
+  });
+  const totals = () => Response.json({ "20261209": 5 });
+  const s1 = site({}, { "killmails/totals.json": totals });
+  await assertRejects(
+    () => run("killmailTotals", {}, s1, { "everef-hold": hold(3_600_000) }),
+    Error,
+    "paused until 2026-12-12T08:00:00.000Z",
+  );
+  assertEquals(s1.seen.length, 0);
+  const s2 = site({}, { "killmails/totals.json": totals });
+  const { w } = await run("killmailTotals", {}, s2, {
+    "everef-hold": hold(2 * 86_400_000),
+  });
+  assertEquals(w["killmails-totals"].days, { "2026-12-09": 5 });
+});
+
+Deno.test("a pause waited out during the run is not recorded", async () => {
+  let t = NOW;
+  let calls = 0;
+  const s = site({}, {
+    "killmails/totals.json": () =>
+      calls++ === 0
+        ? new Response("busy", { status: 429, headers: { "Retry-After": "5" } })
+        : Response.json({ "20261209": 5 }),
+  });
+  const ctx = createModelTestContext({ globalArgs });
+  await M.killmailTotals.execute({
+    _fetch: s.fetch,
+    _sleep: (ms: number) => {
+      t += ms;
+      return Promise.resolve();
+    },
+    _now: () => t,
+  }, ctx.context);
+  const names = Object.keys(written(ctx));
+  assertEquals(names, ["killmails-totals"]);
 });
 
 Deno.test("a hold recorded by another everef behavior is honoured", async () => {
