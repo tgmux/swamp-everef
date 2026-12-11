@@ -281,6 +281,9 @@ export class CsvStream {
     const lines = text.split("\n");
     this.#rest = lines.pop() ?? "";
     for (const line of lines) this.#line(line);
+    if (this.#rest.length > MAX_RECORD) {
+      throw new Error("CSV: line longer than 1 MB without a line break");
+    }
   }
 
   /** Finish: handle the last line and check nothing is left open. */

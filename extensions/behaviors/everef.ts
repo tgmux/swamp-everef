@@ -95,7 +95,7 @@ const THE_FORGE = 10000002;
  * for the same files and query, so results stored by older code are not
  * reused.
  */
-const RESULT_VERSION = 4;
+const RESULT_VERSION = 5;
 /** How far ahead a hold's recordedAt may be (another machine's clock). */
 const CLOCK_SKEW_MS = 3_600_000;
 /**
@@ -1257,7 +1257,14 @@ async function totalsMethod(
   args: z.infer<typeof TotalsArgs>,
 ): Promise<MethodResult> {
   for (const d of [args.from, args.to]) {
-    if (d) checkDay(d, "2003-05-06", run.now(), `${dataset} totals`);
+    if (d) {
+      checkDay(
+        d,
+        dataset === "killmails" ? FIRST_KILLMAIL_DAY : FIRST_MARKET_HISTORY_DAY,
+        run.now(),
+        `${dataset} totals`,
+      );
+    }
   }
   if (args.from && args.to && args.from > args.to) {
     throw new Error(`from ${args.from} is after to ${args.to}`);
@@ -1537,8 +1544,11 @@ async function structuresMethod(
     out.push({ ...s, structure_id: id });
   }
   if (total < MIN_SNAPSHOT_ROWS) {
+    const problem =
+      `${total} structures (fewer than ${MIN_SNAPSHOT_ROWS}: empty or truncated)`;
+    if (run.unverified(ref.path)) throw replacing(ref, problem);
     throw new EverefError(
-      `${ref.url}: ${total} structures (fewer than ${MIN_SNAPSHOT_ROWS}: empty or truncated); not stored`,
+      `${ref.url}: ${problem}; not stored`,
       200,
       ref.url,
     );
@@ -1551,7 +1561,7 @@ async function structuresMethod(
   );
   const handle = await run.context.writeResource("structures", instance, {
     snapshot: args.day,
-    snapshotTime: ref.fileTime ?? ref.lastModified,
+    snapshotTime: indexTime(run, ref, ms(ref.fileTime)),
     query,
     file: ref,
     sourceKey: run.key(sourceKey),
@@ -1852,6 +1862,15 @@ async function activityMethod(
           ref.url,
         );
       }
+      // ESI always lists thousands of systems: an empty file is a failed
+      // fetch, not a quiet hour, so its hour counts as missing.
+      if (data.length === 0) {
+        run.context.logger.warning(
+          "{file} is empty (a failed fetch); its hour is listed as missing",
+          { file: ref.name },
+        );
+        continue;
+      }
       const totals: Record<string, number> = route === "kills"
         ? { npc_kills: 0, ship_kills: 0, pod_kills: 0 }
         : { ship_jumps: 0 };
@@ -2040,6 +2059,18 @@ export function bestOrders(
     kept.push(o);
   }
   return { kept: kept.sort(order), budgetCut };
+}
+
+/**
+ * A snapshot's time: `t` (from the file's index time or name) else the
+ * upload time. A time from the name holds for the bytes we got; one from the
+ * index entry doesn't when the body differed from it, so that is null.
+ */
+function indexTime(run: Run, ref: FileRefT, t: number): string | null {
+  const fromName = fileNameTime(ref.name);
+  if (fromName > 0) return new Date(fromName).toISOString();
+  if (run.unverified(ref.path)) return null;
+  return t > 0 ? new Date(t).toISOString() : ref.lastModified ?? null;
 }
 
 /**
@@ -2287,7 +2318,7 @@ async function marketOrdersMethod(
       mode: args.mode,
       query,
       file: ref,
-      snapshotTime: t > 0 ? new Date(t).toISOString() : ref.lastModified,
+      snapshotTime: indexTime(run, ref, t),
       rejected,
       candidatesKey: run.key(prefixKey(index)),
       fetchedAt: new Date(run.now()).toISOString(),
@@ -2475,8 +2506,11 @@ async function contractsMethod(
     },
   );
   if (inSnapshot < MIN_SNAPSHOT_ROWS) {
+    const problem =
+      `${inSnapshot} contracts (fewer than ${MIN_SNAPSHOT_ROWS}: empty or truncated)`;
+    if (run.unverified(ref.path)) throw replacing(ref, problem);
     throw new EverefError(
-      `${ref.url}: ${inSnapshot} contracts (fewer than ${MIN_SNAPSHOT_ROWS}: empty or truncated); not stored`,
+      `${ref.url}: ${problem}; not stored`,
       200,
       ref.url,
     );
@@ -2588,9 +2622,7 @@ async function contractsMethod(
     file: ref,
     snapshotTime: typeof scrape?.scrape_end === "string"
       ? scrape.scrape_end
-      : t > 0
-      ? new Date(t).toISOString()
-      : ref.lastModified,
+      : indexTime(run, ref, t),
     scrape,
     sourceKey: run.key(sourceKey),
     fetchedAt: new Date(run.now()).toISOString(),

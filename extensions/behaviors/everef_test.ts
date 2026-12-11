@@ -486,7 +486,7 @@ Deno.test("structures for a day reads the day's first snapshot", async () => {
     maxStructures: 5000,
   }, structuresSite());
   const rec = w["structures-2026-12-10"];
-  assertEquals(rec.snapshotTime, "2026-12-10T00:41:07Z");
+  assertEquals(rec.snapshotTime, "2026-12-10T00:41:07.000Z");
   assertEquals(
     (rec.structures as Array<{ name: string }>)[0].name,
     "Amarr - Trade Hub",
@@ -816,6 +816,37 @@ Deno.test("systemActivity stores a route without files as empty when the other h
     0,
   ]]);
   assertEquals(routes[1].missingHours.length, 24);
+});
+
+Deno.test("systemActivity counts an empty hourly file as a missing hour", async () => {
+  const emptyArray = Uint8Array.from(
+    atob("QlpoOTFBWSZTWR+mXYgAAAACAAAKIAAhAIKxdyRThQkB+mXYgA=="),
+    (c) => c.charCodeAt(0),
+  ); // bzip2 of "[]"
+  const s = site({
+    "system-kills/history/2026/2026-12-09": [
+      {
+        name: "system-kills-2026-12-09_00-44-05.json.bz2",
+        body: fixture("system-kills-2026-12-09_00-44-05.json.bz2"),
+        fileTime: "2026-12-09T00:44:05Z",
+      },
+      {
+        name: "system-kills-2026-12-09_01-44-05.json.bz2",
+        body: emptyArray,
+        fileTime: "2026-12-09T01:44:05Z",
+      },
+    ],
+  });
+  const { w } = await run("systemActivity", {
+    day: "2026-12-09",
+    routes: ["kills"],
+  }, s);
+  const route = (w["activity-2026-12-09"].routes as Array<
+    { files: number; missingHours: number[]; hours: unknown[] }
+  >)[0];
+  assertEquals(route.hours.length, 1);
+  assertEquals(route.missingHours.includes(1), true);
+  assertEquals(route.missingHours.length, 23);
 });
 
 Deno.test("systemActivity for a day without files fails clearly", async () => {

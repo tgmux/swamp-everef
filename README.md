@@ -8,7 +8,8 @@ expressions can use it.
 - `index` and `changes` list a directory and report which files were added or
   rewritten since the last run.
 - `killmails` gives one UTC day's killmails that match ids, systems or
-  participants; `killmailTotals` gives kills per day.
+  participants; `killmailTotals` gives archive members per day (kills, plus any
+  of other days the archive also holds).
 - `marketHistory` gives daily market history for some types and regions;
   `marketHistoryTotals` gives rows per day.
 - `marketOrders` reads an order-book snapshot: a per-location price summary
@@ -200,15 +201,16 @@ other's path: `changes` on `a` with label `b` is also `changes-a-b`).
   requests re-read the shared hold every 20 requests.
 - **Refusals.** HTTP 420 and 429 pause requests for at least 60 s (`Retry-After`
   if longer), and 403 for an hour. A pause up to `maxWaitSeconds` (default 60)
-  is waited out; a longer one fails the run and is stored as `everef-hold`,
-  which every `everef` behavior in the repository honours before sending
-  anything. A 5xx whose `Retry-After` is longer than `maxWaitSeconds` is
-  recorded the same way. No pause lasts more than 24 h, whatever `Retry-After`
-  says. To lift one early (for example after asking EVE Ref), delete it:
-  `swamp data delete <behavior> everef-hold`, for each behavior that recorded
-  one. A hold recorded with no time, or more than an hour in the future (a clock
-  running ahead), is ignored with a warning. If other behaviors' holds can't be
-  read, the run fails rather than risk ignoring one.
+  is waited out, up to the retry limit (after three refusals in a row the run
+  fails and records the pause); a longer one fails the run at once and is stored
+  as `everef-hold`, which every `everef` behavior in the repository honours
+  before sending anything. A 5xx whose `Retry-After` is longer than
+  `maxWaitSeconds` is recorded the same way. No pause lasts more than 24 h,
+  whatever `Retry-After` says. To lift one early (for example after asking EVE
+  Ref), delete it: `swamp data delete <behavior> everef-hold`, for each behavior
+  that recorded one. A hold recorded with no time, or more than an hour in the
+  future (a clock running ahead), is ignored with a warning. If other behaviors'
+  holds can't be read, the run fails rather than risk ignoring one.
 - Each request, download included, times out after `requestTimeoutSeconds`
   (default 120). 5xx responses and network errors are retried twice with
   backoff. Days and times are checked before anything is sent.

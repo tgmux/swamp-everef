@@ -172,3 +172,10 @@ Deno.test("CsvStream and parseCsv agree on random input", () => {
     assertEquals(streamed, whole, JSON.stringify(text));
   }
 });
+
+Deno.test("CsvStream: a line without a line break is capped", () => {
+  const s = new CsvStream(() => {});
+  const chunk = new TextEncoder().encode("x".repeat(600_000));
+  s.push(chunk);
+  assertThrows(() => s.push(chunk), Error, "without a line break");
+});
