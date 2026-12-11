@@ -58,6 +58,9 @@ export interface Hold {
   reason: string;
 }
 
+/** What a User-Agent may contain: printable ASCII (an HTTP header value). */
+export const USER_AGENT_PATTERN = /^[\x20-\x7e]+$/;
+
 /** Options for {@link EverefClient}. Only `userAgent` is required. */
 export interface EverefClientOptions {
   /** User-Agent sent on every request; include an email or project URL. */
@@ -213,11 +216,16 @@ export class EverefClient {
   #requests = 0;
   #bytes = 0;
 
-  /** Create a client; throws if the User-Agent is blank. */
+  /** Create a client; throws if the User-Agent is blank or not plain ASCII. */
   constructor(options: EverefClientOptions) {
     if (!options.userAgent || options.userAgent.trim() === "") {
       throw new Error(
         "a descriptive User-Agent with contact details (email or project URL) is required",
+      );
+    }
+    if (!USER_AGENT_PATTERN.test(options.userAgent.trim())) {
+      throw new Error(
+        "the User-Agent must be printable ASCII (HTTP headers can't carry characters like an em dash)",
       );
     }
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");

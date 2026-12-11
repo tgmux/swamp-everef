@@ -369,3 +369,11 @@ Deno.test("a long Retry-After on the last 5xx is recorded as a hold", async () =
   await assertRejects(() => cl.get("x"), EverefHoldError);
   assertEquals(cl.hold!.until - c.now(), 3_600_000);
 });
+
+Deno.test("a User-Agent that isn't printable ASCII is refused up front", () => {
+  assertThrows(
+    () => new EverefClient({ userAgent: "my-app/1.0 — me@example.org" }),
+    Error,
+    "printable ASCII",
+  );
+});

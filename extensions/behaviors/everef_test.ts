@@ -1424,6 +1424,17 @@ Deno.test("if other behaviors' holds can't be read, nothing is sent", async () =
   assertEquals(s.seen.length, 0);
 });
 
+Deno.test("the userAgent global argument must be printable ASCII", () => {
+  const ok = GlobalArgsSchema.safeParse({
+    userAgent: "my-app/1.0 (+https://example.org)",
+  });
+  assertEquals(ok.success, true);
+  const bad = GlobalArgsSchema.safeParse({
+    userAgent: "my-app/1.0 — me@example.org",
+  });
+  assertEquals(bad.success, false);
+});
+
 Deno.test("checkDay validates real dates and the range", () => {
   assertEquals(checkDay("2026-12-11", "2007-12-05", NOW, "x"), "2026-12-11");
 });

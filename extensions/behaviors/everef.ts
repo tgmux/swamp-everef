@@ -26,6 +26,7 @@ import {
   type Hold,
   MAX_HOLD_MS,
   MIN_INTERVAL_FLOOR_MS,
+  USER_AGENT_PATTERN,
 } from "./_lib/everef_client.ts";
 import {
   bunzip2,
@@ -42,8 +43,11 @@ import {
 
 /** Global arguments shared by every method of an `everef` behavior. */
 export const GlobalArgsSchema = z.object({
-  userAgent: z.string().trim().min(8).describe(
-    "User-Agent sent on every request: name your app and give contact details (email or project URL).",
+  userAgent: z.string().trim().min(8).regex(
+    USER_AGENT_PATTERN,
+    "printable ASCII only (HTTP headers can't carry characters like an em dash)",
+  ).describe(
+    "User-Agent sent on every request: name your app and give contact details (email or project URL). Printable ASCII.",
   ),
   baseUrl: z.url({ protocol: /^https$/ }).default(DEFAULT_BASE_URL).describe(
     "EVE Ref dataset base URL.",
@@ -1800,7 +1804,11 @@ async function activityMethod(
             : day === today(run.now())
             ? "; today's first file appears after 00:45 UTC"
             : ""
-        })${missingDayHint(`system-${route}`, day, run.now())}`,
+        })${
+          day >= "2019-01-10" && day <= "2021-06-30"
+            ? ""
+            : missingDayHint(`system-${route}`, day, run.now())
+        }`,
       );
       perRoute.push({ route, refs: [] });
       continue;
@@ -2725,7 +2733,7 @@ export const behavior = {
     },
     hold: {
       description:
-        "Pause shared by every everef behavior after EVE Ref refused requests (HTTP 403/420/429)",
+        "Pause shared by every everef behavior after EVE Ref refused requests (HTTP 403/420/429) or asked for a long wait on a 5xx",
       schema: HoldRecord,
       lifetime: "infinite" as const,
       garbageCollection: 5,
