@@ -357,3 +357,15 @@ Deno.test("a huge Retry-After is capped at a day", async () => {
   });
   assertEquals(cl.hold!.until - c.now(), MAX_HOLD_MS);
 });
+
+Deno.test("a long Retry-After on the last 5xx is recorded as a hold", async () => {
+  const c = clock();
+  const s = script(
+    status(503, { "Retry-After": "5" }),
+    status(503, { "Retry-After": "5" }),
+    status(503, { "Retry-After": "3600" }),
+  );
+  const cl = client(s.fetch, c);
+  await assertRejects(() => cl.get("x"), EverefHoldError);
+  assertEquals(cl.hold!.until - c.now(), 3_600_000);
+});

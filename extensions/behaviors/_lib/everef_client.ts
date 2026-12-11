@@ -380,6 +380,17 @@ export class EverefClient {
         await this.#sleep(waitMs, this.#signal);
         continue;
       }
+      // Out of retries, but asked to stay away longer than we wait: record it.
+      if (
+        resp.status >= 500 && retryAfter !== null &&
+        retryAfter * 1000 > this.#maxWaitMs
+      ) {
+        this.#pause(
+          now + retryAfter * 1000,
+          `HTTP ${resp.status} from GET ${url} with Retry-After ${retryAfter} s`,
+        );
+        throw new EverefHoldError(this.#hold!);
+      }
       throw new EverefError(
         `GET ${url}: HTTP ${resp.status}: ${text}`,
         resp.status,

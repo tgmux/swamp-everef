@@ -95,7 +95,7 @@ const THE_FORGE = 10000002;
  * for the same files and query, so results stored by older code are not
  * reused.
  */
-const RESULT_VERSION = 3;
+const RESULT_VERSION = 4;
 /** How far ahead a hold's recordedAt may be (another machine's clock). */
 const CLOCK_SKEW_MS = 3_600_000;
 /**
@@ -247,13 +247,17 @@ const KillmailsRecord = z.object({
   killsOfDay: z.number().int(),
   matched: z.number().int(),
   count: z.number().int(),
-  truncated: z.boolean().describe("More kills matched than maxKills"),
+  truncated: z.boolean().describe(
+    "More kills matched than were kept (maxKills, or the ~12 MB record budget)",
+  ),
   kills: z.array(Killmail),
 });
 
 const StructuresRecord = z.object({
   snapshot: z.string().describe("'latest' or the UTC day asked for"),
-  snapshotTime: z.string().nullable(),
+  snapshotTime: z.string().nullable().describe(
+    "When EVE Ref took the snapshot (from the file's time or name); for latest files without one, when the file was uploaded",
+  ),
   query: z.record(z.string(), z.unknown()),
   file: FileRef,
   sourceKey: z.string(),
@@ -387,7 +391,9 @@ const MarketOrdersRecord = z.object({
   mode: z.enum(["summary", "orders"]),
   query: z.record(z.string(), z.unknown()),
   file: FileRef.describe("The snapshot used"),
-  snapshotTime: z.string().nullable(),
+  snapshotTime: z.string().nullable().describe(
+    "When EVE Ref took the snapshot (from the file's time or name); for latest files without one, when the file was uploaded",
+  ),
   rejected: z.array(Rejected).describe(
     "Snapshots skipped as corrupt, malformed, or empty or truncated (fewer than 100,000 orders)",
   ),
@@ -421,7 +427,9 @@ const ContractsRecord = z.object({
   at: z.string(),
   query: z.record(z.string(), z.unknown()),
   file: FileRef,
-  snapshotTime: z.string().nullable(),
+  snapshotTime: z.string().nullable().describe(
+    "scrape_end from meta.json; else the file's time, or its upload time",
+  ),
   scrape: z.record(z.string(), z.unknown()).nullable().describe(
     "meta.json of the snapshot",
   ),
@@ -684,6 +692,7 @@ async function storedHold(
   context: MethodContext,
   host: string,
   now: number,
+  warned: Set<string> = new Set(),
 ): Promise<Hold | null> {
   let hold: Hold | null = null;
   for (const rec of await acrossBehaviors(context, HOLD_INSTANCE)) {
@@ -694,6 +703,9 @@ async function storedHold(
     // be bounded that way: it is ignored rather than block every run.
     const recordedAt = ms(rec.recordedAt);
     if (recordedAt === 0 || recordedAt > now + CLOCK_SKEW_MS) {
+      const seen = `${rec.recordedAt}|${rec.until}`;
+      if (warned.has(seen)) continue;
+      warned.add(seen);
       context.logger.warning(
         "ignoring {instance} with recordedAt {recordedAt}: missing or in the future (until {until})",
         {
@@ -935,7 +947,8 @@ async function withClient<T extends MethodResult>(
   const method = context.methodName ?? "method";
   const host = new URL(g.baseUrl).host;
   const now = injected._now ?? Date.now;
-  const started = await storedHold(context, host, now());
+  const warnedHolds = new Set<string>();
+  const started = await storedHold(context, host, now(), warnedHolds);
   const log = (
     level: EverefLogLevel,
     message: string,
@@ -1026,7 +1039,7 @@ async function withClient<T extends MethodResult>(
       return unverified.includes(path);
     },
     async refreshHold() {
-      const shared = await storedHold(context, host, now());
+      const shared = await storedHold(context, host, now(), warnedHolds);
       client.adoptHold(shared);
       if (shared) recordedUntil = Math.max(recordedUntil, shared.until);
     },
@@ -1771,9 +1784,13 @@ async function activityMethod(
     const idx = await run.index(dir);
     if (!idx) {
       missing.push(
-        `no system-${route} files for ${day} (${dir}/index.json returned 404; EVE Ref has none for 2019-01-10..2021-06-30)${
-          missingDayHint(`system-${route}`, day, run.now())
-        }`,
+        `no system-${route} files for ${day} (${dir}/index.json returned 404${
+          day >= "2019-01-10" && day <= "2021-06-30"
+            ? "; EVE Ref has none for 2019-01-10..2021-06-30"
+            : day === today(run.now())
+            ? "; today's first file appears after 00:45 UTC"
+            : ""
+        })${missingDayHint(`system-${route}`, day, run.now())}`,
       );
       perRoute.push({ route, refs: [] });
       continue;
@@ -2025,6 +2042,18 @@ export function bestOrders(
   return { kept: kept.sort(order), budgetCut };
 }
 
+/**
+ * The error for a snapshot that looks bad but whose download also differed
+ * in size from its index entry: most likely a file being replaced.
+ */
+function replacing(ref: FileRefT, problem: string): EverefError {
+  return new EverefError(
+    `${ref.url}: ${problem}; its size also differed from its index entry, so it is probably being replaced: try again in a few minutes`,
+    200,
+    ref.url,
+  );
+}
+
 /** `marketOrders`: one order-book snapshot, filtered and summarised. */
 async function marketOrdersMethod(
   run: Run,
@@ -2205,12 +2234,10 @@ async function marketOrdersMethod(
     } catch (err) {
       // A body that didn't match its index entry is a download problem (a
       // file being replaced), not a bad snapshot to skip.
-      if (
-        err instanceof TooLargeError || run.context.signal?.aborted ||
-        run.unverified(ref.path)
-      ) {
+      if (err instanceof TooLargeError || run.context.signal?.aborted) {
         throw err;
       }
+      if (run.unverified(ref.path)) throw replacing(ref, errText(err));
       rejected.push({ file: ref.name, reason: errText(err).slice(0, 300) });
       run.context.logger.warning("snapshot {file} rejected: {reason}", {
         file: ref.name,
@@ -2221,6 +2248,7 @@ async function marketOrdersMethod(
     if (total < MIN_SNAPSHOT_ORDERS) {
       const reason =
         `${total} orders (fewer than ${MIN_SNAPSHOT_ORDERS}: empty or truncated)`;
+      if (run.unverified(ref.path)) throw replacing(ref, reason);
       rejected.push({ file: ref.name, reason });
       run.context.logger.warning("snapshot {file} rejected: {reason}", {
         file: ref.name,

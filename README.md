@@ -98,9 +98,10 @@ other's path: `changes` on `a` with label `b` is also `changes-a-b`).
   kept, once each, sorted by id; EVE Ref's archives can also hold other days'
   kills, and those are counted in `otherDayMembers`. `maxKills` defaults to 500
   (at most 5000); when more matched, the lowest ids are kept and `truncated` is
-  true. With `killmailIds`, other kills are not parsed, so `killsOfDay` counts
-  only those parsed. EVE Ref publishes a day some hours after it ends, and
-  rewrites recent days when late kills arrive.
+  true. With `killmailIds`, other kills are not parsed, so `killsOfDay`,
+  `duplicates` and `otherDayMembers` count only those parsed. EVE Ref publishes
+  a day some hours after it ends, and rewrites recent days when late kills
+  arrive.
 - **`marketHistory`** needs `typeIds` (up to 100). `regionIds` defaults to The
   Forge; `[]` means every region. `maxRows` defaults to 20,000; when more match,
   the earliest days are kept (rows in file order). Columns are found by name,

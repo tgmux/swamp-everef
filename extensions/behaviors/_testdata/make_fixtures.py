@@ -190,3 +190,10 @@ write("public-contracts-latest.v2.tar.bz2", bz2.compress(tar_bytes([
     ("contract_dynamic_items_dogma_attributes.csv", attrs.encode()),
 ])))
 print("fixtures written to", HERE)
+
+# An empty public-contracts snapshot: headers only.
+write("public-contracts-empty.v2.tar.bz2", bz2.compress(tar_bytes([
+    ("meta.json", meta.encode()),
+    ("contracts.csv", contracts.split("\n", 1)[0].encode() + b"\n"),
+    ("contract_items.csv", items.split("\n", 1)[0].encode() + b"\n"),
+])))

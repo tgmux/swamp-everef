@@ -356,6 +356,12 @@ Deno.test("fitBudget keeps the leading items that fit", () => {
   assertEquals(kept.map((x) => x.i), [0, 1, 2, 3]);
   assertEquals(warnings.length, 1);
   assertEquals(fitBudget(ctx, items, "rows").length, 10);
+  // UTF-8 bytes, not UTF-16 units: "é" is 2 bytes, "😀" 4.
+  const wide = [{ t: "éé" }, { t: "😀" }];
+  // Each is 12 bytes of JSON (10 UTF-16 units) plus a separator: counting
+  // units, both would fit in 25.
+  assertEquals(fitBudget(ctx, wide, "rows", 25).length, 1);
+  assertEquals(fitBudget(ctx, wide, "rows", 26).length, 2);
 });
 
 Deno.test("totals reject impossible days before any request", async () => {
@@ -1109,6 +1115,35 @@ Deno.test("marketOrders reuse survives a later snapshot appearing that day", asy
   assertEquals(withLater.seen.length, 1);
 });
 
+Deno.test("marketOrders: a short snapshot whose size differs from its index fails the run", async () => {
+  // The index lists 12:15 at the full snapshot's size, but the short file
+  // arrives: a file being replaced, not a bad snapshot to skip.
+  const full = fixture("market-orders-2026-12-10_12-15-06.v3.csv.bz2");
+  const short = fixture("market-orders-2026-12-10_12-45-06.v3.csv.bz2");
+  const swapped = site({
+    "market-orders/history/2026/2026-12-10": [
+      {
+        name: "market-orders-2026-12-10_12-15-06.v3.csv.bz2",
+        body: full,
+        fileTime: "2026-12-10T12:15:06Z",
+      },
+    ],
+  }, {
+    "market-orders/history/2026/2026-12-10/market-orders-2026-12-10_12-15-06.v3.csv.bz2":
+      () => new Response(short as BodyInit),
+  });
+  await assertRejects(
+    () =>
+      run("marketOrders", {
+        ...ordersDefaults,
+        at: "2026-12-10T12:00:00Z",
+        typeIds: [44992],
+      }, swapped),
+    Error,
+    "probably being replaced",
+  );
+});
+
 Deno.test("marketOrders rejects impossible times", async () => {
   for (const at of ["2026-02-30T10:00:00Z", "2026-12-10T24:00:00Z"]) {
     await assertRejects(
@@ -1198,6 +1233,21 @@ Deno.test("publicContracts keeps numeric-looking titles as text", async () => {
   assertEquals(
     (w["contracts-latest"].contracts as Array<{ title: unknown }>)[0].title,
     "123",
+  );
+});
+
+Deno.test("an empty contracts snapshot fails instead of being stored", async () => {
+  const s = site({
+    "public-contracts": [{
+      name: "public-contracts-latest.v2.tar.bz2",
+      body: fixture("public-contracts-empty.v2.tar.bz2"),
+    }],
+  });
+  await assertRejects(
+    () =>
+      run("publicContracts", { ...contractDefaults, regionIds: [10000002] }, s),
+    Error,
+    "empty or truncated",
   );
 });
 
